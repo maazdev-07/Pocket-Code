@@ -9,7 +9,7 @@
    - Writes (upload, edit, delete, move…) always go to the network; offline
      they fail with a clear "You're offline" error. */
 
-const VERSION = 'v6';
+const VERSION = 'v7';
 const SHELL = `shell-${VERSION}`;
 const DATA = `data-${VERSION}`;
 const LIBS = `libs-${VERSION}`;
