@@ -11,7 +11,12 @@ node_modules/
 npm-debug.log*
 *.log
 
-# OS / editor junk
+# Scratch & test scripts
+scratch/
+*.test.js
+test/
+tests/
+
 .DS_Store
 Thumbs.db
 .vscode/
