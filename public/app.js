@@ -5461,6 +5461,48 @@ async function buildFilledPdf(items, onProgress) {
   return pdf.output('blob');
 }
 
+function extractTwNumber(fileName) {
+  const base = fileName.replace(/\.[^.]+$/, '');
+  const m1 = base.match(/(?:tw|term\s*work|termwork|experiment|exp|lab|assignment|asst)[\s_\-]*(\d+)/i);
+  if (m1) return parseInt(m1[1], 10);
+  const m2 = base.match(/(\d+)/);
+  if (m2) return parseInt(m2[1], 10);
+  return null;
+}
+
+function formatTwList(nums) {
+  if (!nums.length) return '';
+  if (nums.length === 1) return String(nums[0]);
+  const ranges = [];
+  let start = nums[0];
+  let prev = nums[0];
+  for (let i = 1; i < nums.length; i++) {
+    const cur = nums[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return ranges.join('_');
+}
+
+function formatTwNumbers(fileNames) {
+  const nums = [];
+  for (const name of fileNames) {
+    const num = extractTwNumber(name);
+    if (typeof num === 'number' && !isNaN(num)) {
+      nums.push(num);
+    }
+  }
+  if (!nums.length) return '';
+  const sorted = [...new Set(nums)].sort((a, b) => a - b);
+  return formatTwList(sorted);
+}
+
 /* Private-use characters that bracket each filled value in preview copies. */
 const MARK_OPEN = '', MARK_CLOSE = '';
 
@@ -5910,12 +5952,13 @@ function openFillDialog(preselect = null) {
         return { ...o, blob, rendered: v.rendered };
       }));
     }
-    const safe = (s) => s.replace(/[\\/:*?"<>|]+/g, '_');
+    const safe = (s) => s.replace(/[\\/:*?"<>|]+/g, '_').trim();
     if (p.format === 'pdf') {
       const pdfBlob = await buildFilledPdf(out, (i, n) => busy(true, `Making PDF ${i}/${n}…`));
-      const base = out.length === 1
-        ? out[0].name.replace(/\.[^.]+$/, '')
-        : `${state.path.at(-1) || 'Files'}_${p.usn || p.name}`;
+      const subject = (state.path.at(-1) || 'Subject').trim();
+      const usn = (p.usn || p.name || 'USN').trim();
+      const twStr = formatTwNumbers(out.map(o => o.name));
+      const base = twStr ? `${subject} ${usn}_${twStr}` : `${subject} ${usn}`;
       await saveBlob(pdfBlob, `${safe(base)}.pdf`);
     } else {
       // Separate downloads (no zip); a short gap keeps browsers from dropping some.
