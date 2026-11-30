@@ -376,8 +376,12 @@ async function handleFiles(req, res, parts, url) {
       length,
     });
     storage.addUsage(size);
-    const uploader = decodeURIComponent(req.headers['x-uploaded-by'] || url.searchParams.get('uploadedBy') || '').trim();
+    const adminSession = getAdminSession(req);
+    const uploader = (adminSession ? (adminSession.name || adminSession.id) : decodeURIComponent(req.headers['x-uploaded-by'] || url.searchParams.get('uploadedBy') || '').trim());
     await approvalManager.recordUpload(storage, parts, uploader);
+    if (adminSession) {
+      await approvalManager.approveDoc(storage, parts, adminSession.id, adminSession.name, adminSession.isSuper || adminSession.role === 'superadmin', getClientIp(req));
+    }
     return send(res, 201, { name: file, size, updated: Date.now() });
   }
 
@@ -528,7 +532,12 @@ async function handleUploadComplete(req, res) {
   if (typeof size === 'number' && size > 0) {
     storage.addUsage(size);
   }
-  await approvalManager.recordUpload(storage, parts, uploadedBy);
+  const adminSession = getAdminSession(req) || (body.adminId ? approvalManager.verifyAdmin(body.adminId) : null);
+  const uploader = (adminSession ? (adminSession.name || adminSession.id) : (uploadedBy || 'Anonymous'));
+  await approvalManager.recordUpload(storage, parts, uploader);
+  if (adminSession) {
+    await approvalManager.approveDoc(storage, parts, adminSession.id, adminSession.name, adminSession.isSuper || adminSession.role === 'superadmin', getClientIp(req));
+  }
   return send(res, 200, { ok: true, path: parts, size, updated: Date.now() });
 }
 

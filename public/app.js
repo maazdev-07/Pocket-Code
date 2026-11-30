@@ -1997,7 +1997,7 @@ async function uploadOne(parts, file, { overwrite = false, onProgress, uploaderN
     // Notify backend to update usage, clear cache, and record upload with uploaderName
     await api('/upload-complete', {
       method: 'POST',
-      body: JSON.stringify({ path: parts, size: file.size, uploadedBy: uploaderName }),
+      body: JSON.stringify({ path: parts, size: file.size, uploadedBy: uploaderName, adminId: perms.adminId || undefined }),
     });
     return;
   }
@@ -2061,12 +2061,12 @@ async function uploadItems(items, skipped = 0) {
   }
 
   // Prompt for uploader name (User can enter any name)
-  const defaultUploader = localStorage.getItem('devlocker_uploader_name') || '';
+  const defaultUploader = (perms.canEdit && (perms.adminName || perms.adminId)) || localStorage.getItem('devlocker_uploader_name') || '';
   const uploaderInput = await prompt({
-    title: 'Upload Document',
-    label: 'Your Name (Uploaded by):',
+    title: perms.canEdit ? 'Admin Document Upload' : 'Upload Document',
+    label: perms.canEdit ? 'Admin Name (Auto-Approved):' : 'Your Name (Uploaded by):',
     value: defaultUploader,
-    confirm: 'Upload',
+    confirm: perms.canEdit ? 'Upload & Approve' : 'Upload',
     placeholder: 'Enter your name (e.g. John Doe)',
   });
   if (uploaderInput === null) return; // User cancelled
@@ -4324,6 +4324,7 @@ async function openPreview(name) {
             breakPages: true,
             useBase64URL: true,
           });
+          fixSplitTables(wrap);
           rendered = true;
           docBuffer = buffer; docWrap = wrap;
           // Shrink pages to fit narrow screens (phones); re-fit on resize.
@@ -4564,25 +4565,10 @@ const FILL_TEMPLATES = {
     revBase: 11,
     timeBase: 130,
   },
-  'usn_first': {
-    id: 'usn_first',
-    badge: 'Template 5',
-    shortName: 'Template 5',
-    title: 'USN First, Name Second',
-    subtitle: 'Roll number leading followed by Name',
-    preview: '[1XX21CS001] — Rahul Sharma',
-    font: 'Georgia',
-    fontClass: 'font-editorial',
-    align: 'left',
-    lineSpacing: '310',
-    spaceAfter: '140',
-    revBase: 7,
-    timeBase: 85,
-  },
   'labeled': {
     id: 'labeled',
-    badge: 'Template 6',
-    shortName: 'Template 6',
+    badge: 'Template 5',
+    shortName: 'Template 5',
     title: 'Formal Labeled Block',
     subtitle: 'Explicit labels for Name and Seat No.',
     preview: 'Name: Rahul Sharma ↵ USN: 1XX21CS001',
@@ -4602,7 +4588,7 @@ function loadFillPrefs() {
   const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf', template: 'default' };
   try {
     const p = { ...defaults, ...JSON.parse(localStorage.getItem(FILL_PREFS_KEY) || '{}') };
-    const legacy = { 'classic': 'inline', 'modern': 'stacked', 'technical': 'parens', 'editorial': 'usn_first' };
+    const legacy = { 'classic': 'inline', 'modern': 'stacked', 'technical': 'parens', 'editorial': 'inline', 'usn_first': 'default' };
     if (legacy[p.template]) p.template = legacy[p.template];
     if (!FILL_TEMPLATES[p.template]) p.template = 'default';
     return p;
@@ -4837,6 +4823,8 @@ function cleanupEmptyPara(para, nodes) {
 function createSplitTable(doc, leftText, rightText, isPreview) {
   const wrap = (val) => (isPreview && val ? `${MARK_OPEN}${val}${MARK_CLOSE}` : val);
   const tbl = doc.createElementNS(W_NS, 'w:tbl');
+  tbl.setAttribute('class', 'docx-split-table');
+  tbl.setAttribute('data-split-table', 'true');
 
   const tblPr = doc.createElementNS(W_NS, 'w:tblPr');
   const tblW = doc.createElementNS(W_NS, 'w:tblW');
@@ -4849,6 +4837,8 @@ function createSplitTable(doc, leftText, rightText, isPreview) {
     const el = doc.createElementNS(W_NS, `w:${b}`);
     el.setAttributeNS(W_NS, 'w:val', 'none');
     el.setAttributeNS(W_NS, 'w:sz', '0');
+    el.setAttributeNS(W_NS, 'w:space', '0');
+    el.setAttributeNS(W_NS, 'w:color', 'auto');
     tblBorders.appendChild(el);
   });
   tblPr.appendChild(tblBorders);
@@ -4863,6 +4853,16 @@ function createSplitTable(doc, leftText, rightText, isPreview) {
   tblPr.appendChild(tblCellMar);
   tbl.appendChild(tblPr);
 
+  // Table grid for exact 50% / 50% split in Word
+  const tblGrid = doc.createElementNS(W_NS, 'w:tblGrid');
+  const col1 = doc.createElementNS(W_NS, 'w:gridCol');
+  col1.setAttributeNS(W_NS, 'w:w', '4680');
+  const col2 = doc.createElementNS(W_NS, 'w:gridCol');
+  col2.setAttributeNS(W_NS, 'w:w', '4680');
+  tblGrid.appendChild(col1);
+  tblGrid.appendChild(col2);
+  tbl.appendChild(tblGrid);
+
   const tr = doc.createElementNS(W_NS, 'w:tr');
 
   // Left cell (Name)
@@ -4872,6 +4872,17 @@ function createSplitTable(doc, leftText, rightText, isPreview) {
   tcWLeft.setAttributeNS(W_NS, 'w:w', '2500');
   tcWLeft.setAttributeNS(W_NS, 'w:type', 'pct');
   tcPrLeft.appendChild(tcWLeft);
+
+  const tcBordersLeft = doc.createElementNS(W_NS, 'w:tcBorders');
+  ['top', 'left', 'bottom', 'right'].forEach(b => {
+    const el = doc.createElementNS(W_NS, `w:${b}`);
+    el.setAttributeNS(W_NS, 'w:val', 'none');
+    el.setAttributeNS(W_NS, 'w:sz', '0');
+    el.setAttributeNS(W_NS, 'w:space', '0');
+    el.setAttributeNS(W_NS, 'w:color', 'auto');
+    tcBordersLeft.appendChild(el);
+  });
+  tcPrLeft.appendChild(tcBordersLeft);
   tcLeft.appendChild(tcPrLeft);
 
   const pLeft = doc.createElementNS(W_NS, 'w:p');
@@ -4897,6 +4908,17 @@ function createSplitTable(doc, leftText, rightText, isPreview) {
   tcWRight.setAttributeNS(W_NS, 'w:w', '2500');
   tcWRight.setAttributeNS(W_NS, 'w:type', 'pct');
   tcPrRight.appendChild(tcWRight);
+
+  const tcBordersRight = doc.createElementNS(W_NS, 'w:tcBorders');
+  ['top', 'left', 'bottom', 'right'].forEach(b => {
+    const el = doc.createElementNS(W_NS, `w:${b}`);
+    el.setAttributeNS(W_NS, 'w:val', 'none');
+    el.setAttributeNS(W_NS, 'w:sz', '0');
+    el.setAttributeNS(W_NS, 'w:space', '0');
+    el.setAttributeNS(W_NS, 'w:color', 'auto');
+    tcBordersRight.appendChild(el);
+  });
+  tcPrRight.appendChild(tcBordersRight);
   tcRight.appendChild(tcPrRight);
 
   const pRight = doc.createElementNS(W_NS, 'w:p');
@@ -4917,6 +4939,43 @@ function createSplitTable(doc, leftText, rightText, isPreview) {
 
   tbl.appendChild(tr);
   return tbl;
+}
+
+function fixSplitTables(host) {
+  if (!host) return;
+  host.querySelectorAll('table').forEach(tbl => {
+    const rows = tbl.querySelectorAll('tr');
+    if (rows.length === 1) {
+      const cells = rows[0].querySelectorAll('td');
+      if (cells.length === 2 && (cells[1].textContent.includes('USN:') || tbl.hasAttribute('data-split-table') || tbl.classList.contains('docx-split-table'))) {
+        tbl.setAttribute('data-split-table', 'true');
+        tbl.style.setProperty('border', 'none', 'important');
+        tbl.style.setProperty('border-collapse', 'collapse', 'important');
+        tbl.style.setProperty('width', '100%', 'important');
+        tbl.style.setProperty('background', 'transparent', 'important');
+        tbl.style.setProperty('margin', '2pt 0 6pt', 'important');
+        tbl.style.setProperty('box-shadow', 'none', 'important');
+
+        cells[0].style.setProperty('border', 'none', 'important');
+        cells[0].style.setProperty('background', 'transparent', 'important');
+        cells[0].style.setProperty('padding', '0', 'important');
+        cells[0].style.setProperty('text-align', 'left', 'important');
+        cells[0].style.setProperty('width', '50%', 'important');
+
+        cells[1].style.setProperty('border', 'none', 'important');
+        cells[1].style.setProperty('background', 'transparent', 'important');
+        cells[1].style.setProperty('padding', '0', 'important');
+        cells[1].style.setProperty('text-align', 'right', 'important');
+        cells[1].style.setProperty('width', '50%', 'important');
+
+        cells[1].querySelectorAll('*').forEach(child => {
+          child.style.setProperty('text-align', 'right', 'important');
+          child.style.setProperty('display', 'block', 'important');
+          child.style.setProperty('margin-left', 'auto', 'important');
+        });
+      }
+    }
+  });
 }
 
 function replaceStudentInfoInDocx(doc, nameKey, usnKey, name, usn, templateId, isPreview) {
@@ -4944,8 +5003,6 @@ function replaceStudentInfoInDocx(doc, nameKey, usnKey, name, usn, templateId, i
       line2 = wrap(usn ? 'USN: ' + usn : '');
     } else if (templateId === 'parens') {
       line1 = (name && usn) ? wrap(`${name} (${usn})`) : (wrap(name) || wrap(usn));
-    } else if (templateId === 'usn_first') {
-      line1 = (name && usn) ? wrap(`[${usn}] — ${name}`) : (wrap(usn) || wrap(name));
     } else if (templateId === 'split') {
       line1 = (name && usn) ? `${wrap(name)}                                  ${wrap('USN: ' + usn)}` : (wrap(name) || wrap(usn));
     } else if (templateId === 'labeled') {
@@ -5105,8 +5162,6 @@ function fillText(text, pairs, templateId = 'default', studentInfo = {}) {
       line2 = wrap(rawUsn ? 'USN: ' + rawUsn : '');
     } else if (templateId === 'parens') {
       line1 = (rawName && rawUsn) ? wrap(`${rawName} (${rawUsn})`) : (wrap(rawName) || wrap(rawUsn));
-    } else if (templateId === 'usn_first') {
-      line1 = (rawName && rawUsn) ? wrap(`[${rawUsn}] — ${rawName}`) : (wrap(rawUsn) || wrap(rawName));
     } else if (templateId === 'split') {
       const pad = Math.max(4, 55 - rawName.length - ('USN: ' + rawUsn).length);
       line1 = (rawName && rawUsn) ? `${wrap(rawName)}${' '.repeat(pad)}${wrap('USN: ' + rawUsn)}` : (wrap(rawName) || wrap(rawUsn));
@@ -5172,8 +5227,6 @@ function fillText(text, pairs, templateId = 'default', studentInfo = {}) {
       header = `/* ========================================================\n * Name: ${rawName}\n * USN:  ${rawUsn}\n * Date: ${new Date().toLocaleDateString()}\n * ======================================================== */\n\n`;
     } else if (templateId === 'parens') {
       header = `/**\n * @file Implementation\n * @author ${rawName} (${rawUsn})\n * @status Verified\n */\n\n`;
-    } else if (templateId === 'usn_first') {
-      header = `// ========================================================\n// [${rawUsn}] — ${rawName}\n// ========================================================\n\n`;
     } else if (templateId === 'split') {
       header = `/* ${rawName}                                  USN: ${rawUsn} */\n\n`;
     } else if (templateId === 'labeled') {
@@ -5314,13 +5367,16 @@ async function buildFilledPdf(items, onProgress) {
 
       host.replaceChildren();
       if (it.rendered) host.appendChild(it.rendered);
-      else await window.docx.renderAsync(await it.blob.arrayBuffer(), host, host, {
-        // Word's saved "lastRenderedPageBreak" markers split paragraphs (orphaning
-        // list numbers) and don't match our reflowed layout, so ignore them; only
-        // explicit page breaks start a new section and we paginate the rest.
-        inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true,
-        ignoreWidth: false, ignoreHeight: false, useBase64URL: true,
-      });
+      else {
+        await window.docx.renderAsync(await it.blob.arrayBuffer(), host, host, {
+          // Word's saved "lastRenderedPageBreak" markers split paragraphs (orphaning
+          // list numbers) and don't match our reflowed layout, so ignore them; only
+          // explicit page breaks start a new section and we paginate the rest.
+          inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true,
+          ignoreWidth: false, ignoreHeight: false, useBase64URL: true,
+        });
+        fixSplitTables(host);
+      }
       await document.fonts?.ready;
       await Promise.all([...host.querySelectorAll('img')].map(img => img.complete ? null : new Promise(r => { img.onload = img.onerror = r; })));
 
@@ -5603,6 +5659,7 @@ function openFillPreview(out, onDownload) {
         await window.docx.renderAsync(await o.blob.arrayBuffer(), host, null, {
           inWrapper: true, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true,
         });
+        fixSplitTables(host);
       }
       highlightMarks(host);
       fit();
