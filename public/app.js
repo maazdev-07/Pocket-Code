@@ -4489,6 +4489,21 @@ const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const FILL_TEMPLATES = {
+  'default': {
+    id: 'default',
+    badge: 'Default',
+    shortName: 'Default',
+    title: 'Original Layout (Default)',
+    subtitle: 'No layout changes · Uses uploaded format',
+    preview: 'Replaces {{NAME}} & {{USN}} in-place',
+    font: null,
+    fontClass: 'font-mono',
+    align: null,
+    lineSpacing: null,
+    spaceAfter: null,
+    revBase: 0,
+    timeBase: 0,
+  },
   'inline': {
     id: 'inline',
     badge: 'Template 1',
@@ -4534,10 +4549,25 @@ const FILL_TEMPLATES = {
     revBase: 15,
     timeBase: 175,
   },
-  'usn_first': {
-    id: 'usn_first',
+  'split': {
+    id: 'split',
     badge: 'Template 4',
     shortName: 'Template 4',
+    title: 'Left Name, Right USN',
+    subtitle: 'Name on left margin, USN right-aligned',
+    preview: 'Rahul Sharma ········ USN: 1XX21CS001',
+    font: 'Calibri',
+    fontClass: 'font-modern',
+    align: 'left',
+    lineSpacing: '280',
+    spaceAfter: '140',
+    revBase: 11,
+    timeBase: 130,
+  },
+  'usn_first': {
+    id: 'usn_first',
+    badge: 'Template 5',
+    shortName: 'Template 5',
     title: 'USN First, Name Second',
     subtitle: 'Roll number leading followed by Name',
     preview: '[1XX21CS001] — Rahul Sharma',
@@ -4548,21 +4578,6 @@ const FILL_TEMPLATES = {
     spaceAfter: '140',
     revBase: 7,
     timeBase: 85,
-  },
-  'split': {
-    id: 'split',
-    badge: 'Template 5',
-    shortName: 'Template 5',
-    title: 'Split Margins (Left & Right)',
-    subtitle: 'Name on left margin, USN right-aligned',
-    preview: 'Rahul Sharma ········ USN: 1XX21CS001',
-    font: 'Calibri',
-    fontClass: 'font-modern',
-    align: 'left',
-    lineSpacing: '280',
-    spaceAfter: '140',
-    revBase: 11,
-    timeBase: 130,
   },
   'labeled': {
     id: 'labeled',
@@ -4584,12 +4599,12 @@ const FILL_TEMPLATES = {
 const canFill = (name) => ext(name) === 'docx' || isTextual(name);
 
 function loadFillPrefs() {
-  const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf', template: 'inline' };
+  const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf', template: 'default' };
   try {
     const p = { ...defaults, ...JSON.parse(localStorage.getItem(FILL_PREFS_KEY) || '{}') };
     const legacy = { 'classic': 'inline', 'modern': 'stacked', 'technical': 'parens', 'editorial': 'usn_first' };
     if (legacy[p.template]) p.template = legacy[p.template];
-    if (!FILL_TEMPLATES[p.template]) p.template = 'inline';
+    if (!FILL_TEMPLATES[p.template]) p.template = 'default';
     return p;
   }
   catch { return defaults; }
@@ -4598,8 +4613,10 @@ function saveFillPrefs(p) {
   try { localStorage.setItem(FILL_PREFS_KEY, JSON.stringify(p)); } catch {}
 }
 
-async function applyTemplateToDocx(zip, templateId = 'inline', studentInfo = {}) {
-  const tpl = FILL_TEMPLATES[templateId] || FILL_TEMPLATES['inline'];
+async function applyTemplateToDocx(zip, templateId = 'default', studentInfo = {}) {
+  if (templateId === 'default') return; // Default template keeps original uploaded document formatting 100% intact!
+  const tpl = FILL_TEMPLATES[templateId] || FILL_TEMPLATES['default'];
+  if (!tpl || !tpl.font) return;
 
   // 1. Update word/styles.xml default fonts
   if (zip.file('word/styles.xml')) {
@@ -4817,9 +4834,106 @@ function cleanupEmptyPara(para, nodes) {
   }
 }
 
+function createSplitTable(doc, leftText, rightText, isPreview) {
+  const wrap = (val) => (isPreview && val ? `${MARK_OPEN}${val}${MARK_CLOSE}` : val);
+  const tbl = doc.createElementNS(W_NS, 'w:tbl');
+
+  const tblPr = doc.createElementNS(W_NS, 'w:tblPr');
+  const tblW = doc.createElementNS(W_NS, 'w:tblW');
+  tblW.setAttributeNS(W_NS, 'w:w', '5000');
+  tblW.setAttributeNS(W_NS, 'w:type', 'pct');
+  tblPr.appendChild(tblW);
+
+  const tblBorders = doc.createElementNS(W_NS, 'w:tblBorders');
+  ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].forEach(b => {
+    const el = doc.createElementNS(W_NS, `w:${b}`);
+    el.setAttributeNS(W_NS, 'w:val', 'none');
+    el.setAttributeNS(W_NS, 'w:sz', '0');
+    tblBorders.appendChild(el);
+  });
+  tblPr.appendChild(tblBorders);
+
+  const tblCellMar = doc.createElementNS(W_NS, 'w:tblCellMar');
+  ['top', 'left', 'bottom', 'right'].forEach(m => {
+    const el = doc.createElementNS(W_NS, `w:${m}`);
+    el.setAttributeNS(W_NS, 'w:w', '0');
+    el.setAttributeNS(W_NS, 'w:type', 'dxa');
+    tblCellMar.appendChild(el);
+  });
+  tblPr.appendChild(tblCellMar);
+  tbl.appendChild(tblPr);
+
+  const tr = doc.createElementNS(W_NS, 'w:tr');
+
+  // Left cell (Name)
+  const tcLeft = doc.createElementNS(W_NS, 'w:tc');
+  const tcPrLeft = doc.createElementNS(W_NS, 'w:tcPr');
+  const tcWLeft = doc.createElementNS(W_NS, 'w:tcW');
+  tcWLeft.setAttributeNS(W_NS, 'w:w', '2500');
+  tcWLeft.setAttributeNS(W_NS, 'w:type', 'pct');
+  tcPrLeft.appendChild(tcWLeft);
+  tcLeft.appendChild(tcPrLeft);
+
+  const pLeft = doc.createElementNS(W_NS, 'w:p');
+  const pPrLeft = doc.createElementNS(W_NS, 'w:pPr');
+  const jcLeft = doc.createElementNS(W_NS, 'w:jc');
+  jcLeft.setAttributeNS(W_NS, 'w:val', 'left');
+  pPrLeft.appendChild(jcLeft);
+  pLeft.appendChild(pPrLeft);
+
+  const rLeft = doc.createElementNS(W_NS, 'w:r');
+  const tLeft = doc.createElementNS(W_NS, 'w:t');
+  tLeft.setAttributeNS(XML_NS, 'xml:space', 'preserve');
+  tLeft.textContent = wrap(leftText);
+  rLeft.appendChild(tLeft);
+  pLeft.appendChild(rLeft);
+  tcLeft.appendChild(pLeft);
+  tr.appendChild(tcLeft);
+
+  // Right cell (USN)
+  const tcRight = doc.createElementNS(W_NS, 'w:tc');
+  const tcPrRight = doc.createElementNS(W_NS, 'w:tcPr');
+  const tcWRight = doc.createElementNS(W_NS, 'w:tcW');
+  tcWRight.setAttributeNS(W_NS, 'w:w', '2500');
+  tcWRight.setAttributeNS(W_NS, 'w:type', 'pct');
+  tcPrRight.appendChild(tcWRight);
+  tcRight.appendChild(tcPrRight);
+
+  const pRight = doc.createElementNS(W_NS, 'w:p');
+  const pPrRight = doc.createElementNS(W_NS, 'w:pPr');
+  const jcRight = doc.createElementNS(W_NS, 'w:jc');
+  jcRight.setAttributeNS(W_NS, 'w:val', 'right');
+  pPrRight.appendChild(jcRight);
+  pRight.appendChild(pPrRight);
+
+  const rRight = doc.createElementNS(W_NS, 'w:r');
+  const tRight = doc.createElementNS(W_NS, 'w:t');
+  tRight.setAttributeNS(XML_NS, 'xml:space', 'preserve');
+  tRight.textContent = wrap(rightText);
+  rRight.appendChild(tRight);
+  pRight.appendChild(rRight);
+  tcRight.appendChild(pRight);
+  tr.appendChild(tcRight);
+
+  tbl.appendChild(tr);
+  return tbl;
+}
+
 function replaceStudentInfoInDocx(doc, nameKey, usnKey, name, usn, templateId, isPreview) {
   let count = 0;
   const wrap = (val) => (isPreview && val ? `${MARK_OPEN}${val}${MARK_CLOSE}` : val);
+
+  // Default template: pure in-place replacement without modifying layout or structure
+  if (templateId === 'default') {
+    const paras = [...doc.getElementsByTagNameNS(W_NS, 'p')];
+    for (const para of paras) {
+      const ts = ownTextNodes(para);
+      if (!ts.length) continue;
+      if (nameKey) count += replaceInTextNodes(ts, nameKey, wrap(name));
+      if (usnKey) count += replaceInTextNodes(ts, usnKey, wrap(usn));
+    }
+    return count;
+  }
 
   const getFormatted = (hasNameLabel = false) => {
     let line1 = '', line2 = null;
@@ -4853,6 +4967,12 @@ function replaceStudentInfoInDocx(doc, nameKey, usnKey, name, usn, templateId, i
 
     // Case 1: Both in same paragraph
     if (nameKey && usnKey && full.includes(nameKey) && full.includes(usnKey)) {
+      if (templateId === 'split') {
+        const splitTbl = createSplitTable(doc, name || '', usn ? 'USN: ' + usn : '', isPreview);
+        para.parentNode.replaceChild(splitTbl, para);
+        count += 2;
+        continue;
+      }
       const nIdx = full.indexOf(nameKey);
       const uIdx = full.indexOf(usnKey);
       const start = Math.min(nIdx, uIdx);
@@ -4876,6 +4996,14 @@ function replaceStudentInfoInDocx(doc, nameKey, usnKey, name, usn, templateId, i
       const nextTs = ownTextNodes(nextPara);
       const nextFull = nextTs.map(t => t.textContent).join('');
       if (nextFull.includes(usnKey)) {
+        if (templateId === 'split') {
+          const splitTbl = createSplitTable(doc, name || '', usn ? 'USN: ' + usn : '', isPreview);
+          para.parentNode.replaceChild(splitTbl, para);
+          nextPara.parentNode?.removeChild(nextPara);
+          count += 2;
+          i++;
+          continue;
+        }
         const pre = full.slice(0, full.indexOf(nameKey));
         const hasNameLabel = /name\s*[:\-—]?\s*$/i.test(pre);
         const { line1, line2 } = getFormatted(hasNameLabel);
@@ -4946,7 +5074,7 @@ async function fillDocx(buf, pairs, templateId = 'inline', studentInfo = {}) {
   return { blob, count };
 }
 
-function fillText(text, pairs, templateId = 'inline', studentInfo = {}) {
+function fillText(text, pairs, templateId = 'default', studentInfo = {}) {
   let count = 0;
   const isPreview = pairs.some(([_, v]) => v && v.includes(MARK_OPEN));
   const wrap = (val) => (isPreview && val ? `${MARK_OPEN}${val}${MARK_CLOSE}` : val);
@@ -4954,6 +5082,19 @@ function fillText(text, pairs, templateId = 'inline', studentInfo = {}) {
   const rawUsn = studentInfo.usn || '';
   const nameKey = studentInfo.nameKey || '{{NAME}}';
   const usnKey = studentInfo.usnKey || '{{USN}}';
+
+  // Default template: simple in-place replacement, no added comment header
+  if (templateId === 'default') {
+    for (const [find, repl] of pairs) {
+      if (!find) continue;
+      const pieces = text.split(find);
+      if (pieces.length > 1) {
+        count += pieces.length - 1;
+        text = pieces.join(repl);
+      }
+    }
+    return { blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), text, count };
+  }
 
   const getFormattedText = (hasNameLabel = false) => {
     let line1 = '', line2 = null;
@@ -4967,7 +5108,8 @@ function fillText(text, pairs, templateId = 'inline', studentInfo = {}) {
     } else if (templateId === 'usn_first') {
       line1 = (rawName && rawUsn) ? wrap(`[${rawUsn}] — ${rawName}`) : (wrap(rawUsn) || wrap(rawName));
     } else if (templateId === 'split') {
-      line1 = (rawName && rawUsn) ? `${wrap(rawName)}                                  ${wrap('USN: ' + rawUsn)}` : (wrap(rawName) || wrap(rawUsn));
+      const pad = Math.max(4, 55 - rawName.length - ('USN: ' + rawUsn).length);
+      line1 = (rawName && rawUsn) ? `${wrap(rawName)}${' '.repeat(pad)}${wrap('USN: ' + rawUsn)}` : (wrap(rawName) || wrap(rawUsn));
     } else if (templateId === 'labeled') {
       line1 = hasNameLabel ? wrap(rawName) : wrap(rawName ? 'Name: ' + rawName : '');
       line2 = wrap(rawUsn ? 'USN:  ' + rawUsn : '');
@@ -5631,7 +5773,7 @@ function openFillDialog(preselect = null) {
   // Reads the form; returns null (and focuses Name) when nothing to fill.
   const collect = () => {
     const format = $('input[name="fillFmt"]:checked', m.el)?.value || 'pdf';
-    const template = $('input[name="fillTpl"]:checked', m.el)?.value || 'inline';
+    const template = $('input[name="fillTpl"]:checked', m.el)?.value || 'default';
     const p = { name: val('name').trim(), usn: val('usn').trim(), nameKey: val('nameKey'), usnKey: val('usnKey'), format, template };
     if (!p.name && !p.usn) { $('[data-f="name"]', m.el).focus(); return null; }
     saveFillPrefs(p);
@@ -5641,7 +5783,7 @@ function openFillDialog(preselect = null) {
     return { p, pairs, selected: boxes.filter(b => b.checked).map(b => b.dataset.file) };
   };
 
-  const fillAll = async (selected, pairs, template = 'inline', studentInfo = {}) => {
+  const fillAll = async (selected, pairs, template = 'default', studentInfo = {}) => {
     const out = [];
     const tplLabel = FILL_TEMPLATES[template]?.shortName || 'Template';
     for (const [i, name] of selected.entries()) {
