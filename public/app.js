@@ -5338,12 +5338,15 @@ function addTextLayer(pdf, words, from, to, dy) {
   }
 }
 
-// Builds one PDF from the filled documents. Every document starts on a new
-// page; each rendered Word page becomes one PDF page.
+// Builds one PDF from the filled documents. Formatted for 2-sided (duplex) printing:
+// Every document starts on an odd-numbered page (front of a fresh physical sheet).
+// If a document has an odd number of pages, a blank page is automatically appended.
 async function buildFilledPdf(items, onProgress) {
   const JsPDF = await loadPdfLibs();
   let pdf = null;
+  let lastWPt = 595.28, lastHPt = 841.89; // standard A4 in points
   const addPage = (wPt, hPt) => {
+    lastWPt = wPt; lastHPt = hPt;
     const o = wPt > hPt ? 'l' : 'p';
     if (!pdf) pdf = new JsPDF({ unit: 'pt', format: [wPt, hPt], orientation: o, compress: true });
     else pdf.addPage([wPt, hPt], o);
@@ -5355,18 +5358,30 @@ async function buildFilledPdf(items, onProgress) {
   try {
     for (const [i, it] of items.entries()) {
       onProgress?.(i + 1, items.length);
+      let docPages = 0;
 
       if (it.text != null) {
         // Plain text: write real (selectable) text, paginated on A4.
         const W = 595.28, H = 841.89, M = 56, LH = 13;
         addPage(W, H);
+        docPages++;
         pdf.setFont('courier', 'normal'); pdf.setFontSize(10);
         const lines = pdf.splitTextToSize(it.text.replace(/\t/g, '    '), W - 2 * M);
         let y = M;
         for (const line of lines) {
-          if (y > H - M) { addPage(W, H); pdf.setFont('courier', 'normal'); pdf.setFontSize(10); y = M; }
+          if (y > H - M) {
+            addPage(W, H);
+            docPages++;
+            pdf.setFont('courier', 'normal'); pdf.setFontSize(10);
+            y = M;
+          }
           pdf.text(line, M, y + 10);
           y += LH;
+        }
+
+        // Duplex (2-sided) print padding: if doc has an odd page count, add 1 blank page
+        if (docPages % 2 !== 0) {
+          addPage(W, H);
         }
         continue;
       }
@@ -5427,9 +5442,16 @@ async function buildFilledPdf(items, onProgress) {
           const dy = idx === 0 ? 0 : Math.round(padT * k);
           ctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, dy, canvas.width, sh);
           addPage(wPt, hPt);
+          docPages++;
           pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, wPt, hPt, undefined, 'FAST');
           addTextLayer(pdf, words, from, to, idx === 0 ? 0 : padT);
         });
+      }
+
+      // Duplex (2-sided) print padding: if doc has an odd page count, add 1 blank page
+      // so the next document always starts on the front of a new physical sheet
+      if (docPages % 2 !== 0) {
+        addPage(lastWPt, lastHPt);
       }
     }
   } finally {
@@ -5724,7 +5746,7 @@ function openFillDialog(preselect = null) {
         <div class="field">
           <label>Save as</label>
           <div class="fill-format">
-            <label class="fill-check"><input type="radio" name="fillFmt" value="pdf" ${prefs.format !== 'orig' ? 'checked' : ''}> <span>One PDF — each document starts on a new page</span></label>
+            <label class="fill-check"><input type="radio" name="fillFmt" value="pdf" ${prefs.format !== 'orig' ? 'checked' : ''}> <span>One PDF — 2-sided (duplex) print ready</span></label>
             <label class="fill-check"><input type="radio" name="fillFmt" value="orig" ${prefs.format === 'orig' ? 'checked' : ''}> <span>Separate files in their original format (.docx / text)</span></label>
           </div>
         </div>
