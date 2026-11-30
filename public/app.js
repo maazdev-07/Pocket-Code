@@ -2060,18 +2060,24 @@ async function uploadItems(items, skipped = 0) {
     return;
   }
 
-  // Prompt for uploader name (User can enter any name)
-  const defaultUploader = (perms.canEdit && (perms.adminName || perms.adminId)) || localStorage.getItem('devlocker_uploader_name') || '';
-  const uploaderInput = await prompt({
-    title: perms.canEdit ? 'Admin Document Upload' : 'Upload Document',
-    label: perms.canEdit ? 'Admin Name (Auto-Approved):' : 'Your Name (Uploaded by):',
-    value: defaultUploader,
-    confirm: perms.canEdit ? 'Upload & Approve' : 'Upload',
-    placeholder: 'Enter your name (e.g. John Doe)',
-  });
-  if (uploaderInput === null) return; // User cancelled
-  const uploaderName = uploaderInput.trim() || 'Anonymous';
-  localStorage.setItem('devlocker_uploader_name', uploaderName);
+  // When logged in as Admin, directly upload without asking for name
+  let uploaderName = '';
+  if (perms.canEdit) {
+    uploaderName = perms.adminName || perms.adminId || 'Admin';
+  } else {
+    // Only prompt regular (unauthenticated / anonymous) users for their name
+    const defaultUploader = localStorage.getItem('devlocker_uploader_name') || '';
+    const uploaderInput = await prompt({
+      title: 'Upload Document',
+      label: 'Your Name (Uploaded by):',
+      value: defaultUploader,
+      confirm: 'Upload',
+      placeholder: 'Enter your name (e.g. John Doe)',
+    });
+    if (uploaderInput === null) return; // User cancelled
+    uploaderName = uploaderInput.trim() || 'Anonymous';
+    localStorage.setItem('devlocker_uploader_name', uploaderName);
+  }
 
   const totalBytes = items.reduce((s, i) => s + i.file.size, 0) || 1;
   let doneBytes = 0, ok = 0, stop = false;
@@ -2115,7 +2121,7 @@ async function uploadItems(items, skipped = 0) {
     }
   }
 
-  const summary = [ok && `Uploaded ${plural(ok, 'file')}`, skipped && `skipped ${skipped} (.git, node_modules, …)`].filter(Boolean);
+  const summary = [ok && (perms.canEdit ? `Uploaded & approved ${plural(ok, 'file')}` : `Uploaded ${plural(ok, 'file')}`), skipped && `skipped ${skipped} (.git, node_modules, …)`].filter(Boolean);
   if (failed.length) toastError(`${failed.length} failed — ${failed[0]}`);
   else toast(summary.join(', ') || 'Nothing uploaded');
   changed();
