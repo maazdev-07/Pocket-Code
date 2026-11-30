@@ -8,4 +8,4 @@ services:
       - path: .env
         required: false
     volumes:
-      - ./data:/data   # only used when Supabase is not configured
+      - ./data:/data   # only used when cloud storage (Backblaze B2 / Supabase) is not configured

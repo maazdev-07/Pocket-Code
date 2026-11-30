@@ -16,9 +16,12 @@ A lightweight, personal cloud locker for your code snippets, documents, and file
 - 👁️ **Instant Previews**: Preview code, Markdown, images, PDFs, audio, and video directly in the browser.
 - 📦 **Bulk Upload & ZIP Download**: Drag & drop entire folder hierarchies (automatically skips `.git` and `node_modules`), or download any folder as a `.zip`.
 - 🪪 **Fill Name & USN**: Select documents in a folder, enter your Name and USN, and download filled-in copies — the originals are never changed. Details below.
+- 🛡️ **Document Approval & 7-Day Auto-Trash**: Anybody can upload documents without login. Newly uploaded documents start in a "Pending Approval" state. If an Admin does not approve the document within 7 days, it is automatically moved to the Trash.
+- 👨‍💼 **Admin Approval Button**: Admins can approve any pending document simply by clicking the "Approve" button and entering their assigned Admin ID.
+- 👑 **Super Admin Portal**: Super Admin can assign and manage admin IDs and full names, oversee pending documents across all folders, and approve documents in batch.
 - 🗑️ **30-Day Trash**: Accidental deletions go to Trash with instant undo and 30-day retention before permanent purge.
 - 📱 **Mobile & Dark Mode Friendly**: Responsive layout for phones, tablets and desktops, with a "⋯" action menu on touch screens and full dark-mode support.
-- 🔒 **Access & Edit Security**: Optional view-only mode (`EDIT_KEY`) and whole-site lock (`ACCESS_KEY`).
+- 🔒 **Site Access Security**: Optional whole-site password protection (`ACCESS_KEY`).
 
 ---
 
@@ -49,7 +52,7 @@ Everything runs in your browser — the stored originals are never modified. You
 ## 🛠️ Tech Stack
 
 - **Backend**: Node.js HTTP server / Netlify Serverless Functions (`serverless-http`)
-- **Storage**: Supabase Storage (S3-compatible) or local disk
+- **Storage**: Backblaze B2 (S3-compatible) or Supabase Storage / local disk
 - **Cache**: Upstash Redis (`ioredis`) with automatic in-memory fallback
 - **Frontend**: Vanilla ES6+, CSS variables, CodeMirror (code editor), SuperDoc (Word editor)
 - **Documents & PDF**: JSZip, docx-preview, mammoth, html2canvas + jsPDF
@@ -68,7 +71,7 @@ Everything runs in your browser — the stored originals are never modified. You
    - **Functions directory**: `netlify/functions`
    - **Build command**: *(leave blank)*
 4. **Environment Variables**:
-   Under **Site configuration > Environment variables**, import your `.env` variables (`SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `REDIS_URL`, `EDIT_KEY`, etc.).
+   Under **Site configuration > Environment variables**, import your `.env` variables (`B2_ENDPOINT`, `B2_REGION`, `B2_BUCKET_NAME`, `B2_ACCESS_KEY_ID`, `B2_SECRET_ACCESS_KEY`, `REDIS_URL`, `SUPER_ADMIN_KEY`, etc.).
 5. Click **Deploy**.
 
 ---
@@ -81,7 +84,7 @@ npm install
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env with your Supabase / Redis details
+# Edit .env with your Backblaze B2 / Redis details
 
 # 3. Start server (Node.js 20.12+)
 npm start
@@ -143,7 +146,7 @@ CACHE_FILE_MAX_MB=5
 | `KEEP_ALIVE_HOURS` | `6` | Hours between automatic Supabase keep-alive pings (prevents 7-day pause). |
 | `MAX_UPLOAD_MB` | `25` | Maximum upload size per file (Supabase free plan supports up to 50 MB; Netlify direct upload bypasses the 6 MB function limit). |
 | `STORAGE_LIMIT_MB` | `1024` | Storage limit meter shown in UI (MB). Uploads stop when full. |
-| `EDIT_KEY` | *(empty)* | Optional. When set, guests can view and download, but edits/uploads require this key. |
+| `SUPER_ADMIN_KEY` | `superadmin` | Super Admin key to access the Super Admin Portal and assign/manage Admins. |
 | `ACCESS_KEY` | *(empty)* | Optional. Password-protects the entire site. |
 | `PORT` | `3000` | Port for standalone local server. |
 

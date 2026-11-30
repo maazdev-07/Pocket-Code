@@ -67,6 +67,9 @@ const ICONS = {
   minimize: '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><polyline points="14 10 21 3"/><polyline points="3 21 10 14"/>',
   quote: '<path d="M3 11h4a3 3 0 01-3 3v2a5 5 0 005-5V6H3v5zm11 0h4a3 3 0 01-3 3v2a5 5 0 005-5V6h-6v5z"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  userCheck: '<path d="M16 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
 
@@ -86,6 +89,23 @@ const AUDIO_EXT = ['mp3', 'wav', 'ogg', 'm4a'];
 // Skipped when uploading a whole folder.
 const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.venv', '.next']);
 const SKIP_FILES = new Set(['.DS_Store', 'Thumbs.db']);
+
+// Blocked executables, malware, scripts, installers and dangerous files
+const BLOCKED_EXTS = new Set([
+  '.exe', '.dll', '.so', '.dylib', '.com', '.scr', '.pif', '.application', '.gadget',
+  '.msi', '.msp', '.cpl', '.msc', '.jar', '.bin', '.sys', '.drv',
+  '.bat', '.cmd', '.vbs', '.vbe', '.wsf', '.wsc', '.hta',
+  '.ps1', '.ps1xml', '.ps2', '.ps2xml', '.psc1', '.psc2',
+  '.reg', '.inf', '.isu',
+  '.app', '.pkg', '.dmg', '.deb', '.rpm', '.apk',
+  '.lnk', '.url'
+]);
+
+const isBlockedFile = (name) => {
+  if (!name) return false;
+  const dot = name.lastIndexOf('.');
+  return dot !== -1 && BLOCKED_EXTS.has(name.slice(dot).toLowerCase());
+};
 
 const ext = (name) => {
   const lower = name.toLowerCase();
@@ -184,7 +204,7 @@ function need(...names) {
 }
 
 /* ---------- Permissions ---------- */
-const perms = { editLocked: false, canEdit: true };
+const perms = { canEdit: false, role: 'user', adminName: null, adminId: null };
 
 async function api(path, opts = {}) {
   const res = await fetch(`/api${path}`, {
@@ -193,7 +213,6 @@ async function api(path, opts = {}) {
   });
   if (res.status === 401) { renderLock(); throw new Error('Access key required'); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
-  if (res.status === 403) { perms.canEdit = false; renderEditLock(); render(); }
   if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status });
   return data;
 }
@@ -298,36 +317,523 @@ function confirmDialog({ title, message, confirm = 'Delete', cancel = 'Cancel', 
   });
 }
 
-/* ---------- Edit lock (view-only mode) ---------- */
-function renderEditLock() {
-  const btn = $('#editLock');
-  $('#trashLink').hidden = !perms.canEdit;
-  btn.hidden = !perms.editLocked;
-  if (!perms.editLocked) return;
-  btn.className = `lock-btn${perms.canEdit ? ' unlocked' : ''}`;
-  btn.innerHTML = perms.canEdit ? `${icon('unlock')}<span>Editing</span>` : `${icon('lock')}<span>View only</span>`;
-  btn.title = perms.canEdit ? 'Editing is unlocked on this browser. Click to lock.' : 'Click to unlock editing';
+/* ---------- Document Approval & Super Admin Portal ---------- */
+async function promptApprove(name) {
+  try { localStorage.removeItem('devlocker_admin_id'); } catch {}
+  const file = state.data?.files?.find(f => f.name === name);
+  const uploader = file?.approval?.uploadedBy || '';
+
+  const m = modal({
+    title: 'Approve Document',
+    sub: `File: ${esc(name)}`,
+    extraClass: 'approval-dialog',
+    body: `
+      <div class="modal-body approval-modal-body">
+        <div class="approval-card-info">
+          <div class="approval-info-row">
+            <span class="info-label">Document</span>
+            <span class="info-value"><b>${esc(name)}</b></span>
+          </div>
+          ${uploader ? `
+          <div class="approval-info-row">
+            <span class="info-label">Uploaded by</span>
+            <span class="info-value"><span class="user-pill">${esc(uploader)}</span></span>
+          </div>` : ''}
+          <div class="approval-info-row">
+            <span class="info-label">Auto-trash</span>
+            <span class="info-value"><span class="doc-badge badge-pending">${icon('clock')} Auto-trashes in 7 days</span></span>
+          </div>
+        </div>
+
+        <div class="field" style="margin-top:20px;margin-bottom:4px">
+          <label for="adminIdInput" style="display:block;font-size:12.5px;font-weight:600;margin-bottom:8px">Admin ID</label>
+          <input id="adminIdInput" class="input" type="text" placeholder="Enter assigned Admin ID or Super Admin Key" value="" autocomplete="off" autofocus required style="width:100%;box-sizing:border-box">
+          <div id="adminIdFeedback" style="font-size:12px;margin-top:10px;min-height:20px;color:var(--muted)">
+            Protected verification (max 5 attempts before lockout).
+          </div>
+        </div>
+      </div>
+    `,
+    foot: `
+      <button class="btn" data-cancel>Cancel</button>
+      <button class="btn btn-approve" data-confirm-approve>${icon('check')} Approve Document</button>
+    `
+  });
+
+  const input = $('#adminIdInput', m.el);
+  const feedback = $('#adminIdFeedback', m.el);
+  const confirmBtn = $('[data-confirm-approve]', m.el);
+  const cancelBtn = $('[data-cancel]', m.el);
+
+  cancelBtn.onclick = () => m.close();
+
+  const doApprove = async () => {
+    const adminId = input.value.trim();
+    if (!adminId) {
+      toastError('Please enter your Admin ID');
+      input.focus();
+      return;
+    }
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Verifying…';
+    feedback.innerHTML = '<span style="color:var(--muted);font-size:12px">Verifying credentials…</span>';
+    try {
+      const res = await api('/approval/approve', {
+        method: 'POST',
+        body: JSON.stringify({ path: [...state.path, name], adminId }),
+      });
+      m.close();
+      const approverName = res.approval?.adminName || adminId;
+      toast(`Document approved by ${approverName}!`);
+      changed();
+    } catch (err) {
+      confirmBtn.disabled = false;
+      confirmBtn.innerHTML = `${icon('check')} Approve Document`;
+      feedback.innerHTML = `<span style="color:#ef4444;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px">${icon('close')} ${esc(err.message || 'Invalid Admin ID')}</span>`;
+      toastError(err.message || 'Invalid Admin ID');
+      input.focus();
+      input.select();
+    }
+  };
+
+  confirmBtn.onclick = doApprove;
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doApprove(); } };
+  setTimeout(() => input.focus(), 60);
 }
 
-async function unlockEditing() {
-  const key = await prompt({ title: 'Unlock editing', label: 'Edit key', confirm: 'Unlock', type: 'password', placeholder: 'Enter the edit key' });
-  if (!key) return false;
-  const res = await fetch('/api/auth?scope=edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
-  if (!res.ok) { toastError('Wrong key'); return false; }
-  perms.canEdit = true;
-  renderEditLock(); render();
-  toast('Editing unlocked on this browser');
-  return true;
+async function openSuperAdminPortal() {
+  const key = await prompt({
+    title: 'Super Admin Access',
+    label: 'Super Admin Key',
+    confirm: 'Login to Portal',
+    type: 'password',
+    placeholder: 'Enter Super Admin Key',
+  });
+  if (!key) return;
+
+  try {
+    await api('/super/login', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
+    perms.canEdit = true;
+    perms.role = 'superadmin';
+    perms.adminName = 'Super Admin';
+    perms.adminId = 'superadmin';
+    updateAdminUI();
+    render();
+    toast('Super Admin authenticated');
+  } catch (err) {
+    toastError(err.message || 'Wrong Super Admin Key');
+    return;
+  }
+
+  let admins = [], pending = [];
+  try {
+    const [adminRes, pendingRes] = await Promise.all([
+      api('/super/admins'),
+      api('/super/pending'),
+    ]);
+    admins = adminRes.admins || [];
+    pending = pendingRes.pending || [];
+  } catch (err) {
+    toastError('Failed to load admin data: ' + err.message);
+    return;
+  }
+
+  let activeTab = 'admins';
+
+  const m = modal({
+    title: 'Super Admin Control Center',
+    sub: 'Assign admins and manage pending document approvals',
+    wide: true,
+    extraClass: 'super-admin-modal',
+    headTools: `
+      <button class="btn btn-sm" data-super-logout title="Logout from Super Admin">${icon('lock')} Logout</button>
+    `,
+    body: `
+      <div class="modal-body super-admin-body">
+        <div class="super-portal-tabs">
+          <button class="super-tab ${activeTab === 'admins' ? 'active' : ''}" data-tab="admins">
+            ${icon('userCheck')} <span>Administrators</span> <span class="tab-badge" id="adminTabCount">${admins.length}</span>
+          </button>
+          <button class="super-tab ${activeTab === 'pending' ? 'active' : ''}" data-tab="pending">
+            ${icon('clock')} <span>Pending Approvals</span> <span class="tab-badge" id="pendingTabCount">${pending.length}</span>
+          </button>
+        </div>
+
+        <div class="super-tab-content" id="superTabContent">
+          <!-- populated dynamically -->
+        </div>
+      </div>
+    `,
+    foot: `
+      <button class="btn" data-close-portal>Close</button>
+    `
+  });
+
+  const contentEl = $('#superTabContent', m.el);
+  const closeBtn = $('[data-close-portal]', m.el);
+  const logoutBtn = $('[data-super-logout]', m.el);
+
+  closeBtn.onclick = () => m.close();
+
+  logoutBtn.onclick = async () => {
+    try { await api('/super/logout', { method: 'POST' }); } catch {}
+    try { await api('/auth/admin', { method: 'DELETE' }); } catch {}
+    perms.canEdit = false;
+    perms.role = 'user';
+    perms.adminName = null;
+    perms.adminId = null;
+    updateAdminUI();
+    render();
+    m.close();
+    toast('Logged out of Super Admin');
+  };
+
+  const renderContent = () => {
+    m.el.querySelectorAll('.super-tab').forEach(t => {
+      t.classList.toggle('active', t.dataset.tab === activeTab);
+    });
+    const aCount = $('#adminTabCount', m.el);
+    if (aCount) aCount.textContent = admins.length;
+    const pCount = $('#pendingTabCount', m.el);
+    if (pCount) pCount.textContent = pending.length;
+
+    if (activeTab === 'admins') {
+      contentEl.innerHTML = `
+        <div class="super-panel-section">
+          <h3>Assign New Admin</h3>
+          <p class="section-desc">Assign an administrator ID so they can approve uploaded documents.</p>
+          <form class="add-admin-form" id="addAdminForm">
+            <div class="form-row">
+              <div class="field">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                  <label for="newAdminId" style="margin:0">Admin ID</label>
+                  <button type="button" class="btn btn-sm" id="genRandomIdBtn" style="font-size:11px;padding:1px 8px;height:22px" title="Generate unguessable random ID">🎲 Random ID</button>
+                </div>
+                <input id="newAdminId" class="input" type="text" placeholder="e.g. ADM-7842-XK" required autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="newAdminName">Admin Full Name</label>
+                <input id="newAdminName" class="input" type="text" placeholder="e.g. Sarah Connor" required autocomplete="off">
+              </div>
+              <div class="field action-field">
+                <button type="submit" class="btn primary" id="addAdminBtn">${icon('plus')} Add Admin</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="super-panel-section">
+          <h3>Registered Administrators (${admins.length})</h3>
+          ${admins.length === 0 ? '<div class="empty-list">No administrators assigned yet.</div>' : `
+            <div class="admin-table-wrap">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>Admin ID</th>
+                    <th>Name</th>
+                    <th>Date Added</th>
+                    <th>Approvals</th>
+                    <th style="text-align:right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${admins.map(a => `
+                    <tr>
+                      <td><span class="admin-id-pill">${esc(a.id)}</span></td>
+                      <td><b>${esc(a.name)}</b></td>
+                      <td>${fmtDate(a.createdAt)}</td>
+                      <td><span class="count-badge">${a.approvalsCount || 0}</span></td>
+                      <td style="text-align:right">
+                        <button class="btn btn-sm danger" data-del-admin="${esc(a.id)}" title="Remove Admin">${icon('trash')} Remove</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+
+      const genBtn = $('#genRandomIdBtn', contentEl);
+      if (genBtn) {
+        genBtn.onclick = () => {
+          const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
+          const num = Math.floor(1000 + Math.random() * 9000);
+          const idInput = $('#newAdminId', contentEl);
+          idInput.value = `ADM-${num}-${rand}`;
+          idInput.focus();
+        };
+      }
+
+      const addForm = $('#addAdminForm', contentEl);
+      addForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const idInput = $('#newAdminId', contentEl);
+        const nameInput = $('#newAdminName', contentEl);
+        const id = idInput.value.trim();
+        const name = nameInput.value.trim();
+        if (!id || !name) return;
+
+        const btn = $('#addAdminBtn', contentEl);
+        btn.disabled = true;
+        btn.textContent = 'Adding…';
+        try {
+          const res = await api('/super/admins', {
+            method: 'POST',
+            body: JSON.stringify({ id, name }),
+          });
+          admins.push(res.admin);
+          toast(`Admin "${name}" (${id}) assigned successfully!`);
+          renderContent();
+        } catch (err) {
+          btn.disabled = false;
+          btn.innerHTML = `${icon('plus')} Add Admin`;
+          toastError(err.message || 'Failed to add admin');
+        }
+      };
+
+      contentEl.querySelectorAll('[data-del-admin]').forEach(b => {
+        b.onclick = async () => {
+          const id = b.dataset.delAdmin;
+          const ok = await confirmDialog({
+            title: 'Remove Administrator',
+            message: `Are you sure you want to remove Admin <b>${esc(id)}</b>? They will no longer be able to approve documents.`,
+            confirm: 'Remove Admin',
+            cancel: 'Cancel',
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await api(`/super/admins/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            admins = admins.filter(a => a.id !== id);
+            toast(`Admin ${id} removed`);
+            renderContent();
+          } catch (err) {
+            toastError(err.message || 'Failed to remove admin');
+          }
+        };
+      });
+
+    } else if (activeTab === 'pending') {
+      contentEl.innerHTML = `
+        <div class="super-panel-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+            <div>
+              <h3 style="margin:0">Pending Documents (${pending.length})</h3>
+              <p class="section-desc" style="margin:4px 0 0">Unapproved documents automatically move to Trash after 7 days.</p>
+            </div>
+            ${pending.length > 0 ? `
+              <button class="btn primary" id="approveAllBtn">${icon('check')} Approve All (${pending.length})</button>
+            ` : ''}
+          </div>
+
+          ${pending.length === 0 ? '<div class="empty-list">No documents are currently pending approval. All files are up to date!</div>' : `
+            <div class="admin-table-wrap">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>Document</th>
+                    <th>Folder</th>
+                    <th>Uploaded By</th>
+                    <th>Uploaded At</th>
+                    <th>Auto-trash In</th>
+                    <th style="text-align:right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pending.map(p => `
+                    <tr>
+                      <td><b>${esc(p.name)}</b></td>
+                      <td><span class="folder-path-pill">${esc(p.path.slice(0, -1).join(' / ') || 'Root')}</span></td>
+                      <td><span class="user-pill">${esc(p.uploadedBy || 'Anonymous')}</span></td>
+                      <td>${fmtDate(p.uploadedAt)}</td>
+                      <td><span class="doc-badge badge-pending">${icon('clock')} ${esc(p.timeLeftFormatted || '7d')}</span></td>
+                      <td style="text-align:right">
+                        <button class="btn btn-sm btn-approve" data-super-approve="${esc(JSON.stringify(p.path))}" title="Approve now">${icon('check')} Approve</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+
+      const approveAllBtn = $('#approveAllBtn', contentEl);
+      if (approveAllBtn) {
+        approveAllBtn.onclick = async () => {
+          approveAllBtn.disabled = true;
+          approveAllBtn.textContent = 'Approving all…';
+          try {
+            await api('/super/approve-all', { method: 'POST' });
+            toast(`All ${pending.length} pending documents approved!`);
+            pending = [];
+            renderContent();
+            changed();
+          } catch (err) {
+            approveAllBtn.disabled = false;
+            approveAllBtn.innerHTML = `${icon('check')} Approve All (${pending.length})`;
+            toastError(err.message || 'Failed to approve all');
+          }
+        };
+      }
+
+      contentEl.querySelectorAll('[data-super-approve]').forEach(b => {
+        b.onclick = async () => {
+          const pPath = JSON.parse(b.dataset.superApprove);
+          b.disabled = true;
+          b.textContent = 'Approving…';
+          try {
+            await api('/super/approve', {
+              method: 'POST',
+              body: JSON.stringify({ path: pPath }),
+            });
+            pending = pending.filter(p => p.path.join('/') !== pPath.join('/'));
+            toast(`Document approved!`);
+            renderContent();
+            changed();
+          } catch (err) {
+            b.disabled = false;
+            b.innerHTML = `${icon('check')} Approve`;
+            toastError(err.message || 'Failed to approve');
+          }
+        };
+      });
+    }
+  };
+
+  m.el.querySelectorAll('.super-tab').forEach(tabBtn => {
+    tabBtn.onclick = () => {
+      activeTab = tabBtn.dataset.tab;
+      renderContent();
+    };
+  });
+
+  renderContent();
 }
 
-$('#editLock').onclick = async () => {
-  if (!perms.canEdit) return unlockEditing();
-  await fetch('/api/auth?scope=edit', { method: 'DELETE' });
-  perms.canEdit = false;
-  renderEditLock();
-  if (location.hash.startsWith('#/trash')) location.hash = '#/'; else render();
-  toast('Locked. This browser is view-only now.');
-};
+function updateAdminUI() {
+  const btn = $('#adminBadgeBtn');
+  if (!btn) return;
+  if (perms.canEdit) {
+    btn.hidden = false;
+    const label = perms.role === 'superadmin' ? 'Super Admin' : (perms.adminName ? `Admin: ${perms.adminName}` : 'Admin');
+    const textEl = $('#adminBadgeText');
+    if (textEl) textEl.textContent = label;
+  } else {
+    btn.hidden = true;
+  }
+}
+
+async function openAdminPortal() {
+  if (perms.canEdit) {
+    const roleLabel = perms.role === 'superadmin' ? 'Super Admin' : 'Admin';
+    const nameLabel = perms.adminName || 'Authorized Admin';
+    const m = modal({
+      title: `${roleLabel} Session`,
+      sub: `Signed in as ${nameLabel}`,
+      body: `
+        <div class="modal-body">
+          <p style="margin-bottom:12px;font-size:13.5px">You are currently signed in with <b>${roleLabel}</b> privileges.</p>
+          <ul style="font-size:13px;line-height:1.7;color:var(--muted);padding-left:18px;margin-bottom:16px">
+            <li>Create, rename, move, and copy files &amp; folders</li>
+            <li>Delete items to trash and empty trash permanently</li>
+            <li>Overwrite existing files during upload</li>
+            ${perms.role === 'superadmin' ? '<li>Full Super Admin management (Press <b>Ctrl+K</b>)</li>' : ''}
+          </ul>
+        </div>
+      `,
+      foot: `
+        <button class="btn" data-close>Close</button>
+        <button class="btn danger" data-admin-logout>Sign Out of Admin</button>
+      `,
+    });
+    $('[data-admin-logout]', m.el).onclick = async () => {
+      try {
+        await api('/auth/admin', { method: 'DELETE' });
+        try { await api('/super/logout', { method: 'POST' }); } catch {}
+      } catch {}
+      perms.canEdit = false;
+      perms.role = 'user';
+      perms.adminName = null;
+      perms.adminId = null;
+      m.close();
+      updateAdminUI();
+      render();
+      toast('Signed out of Admin session');
+    };
+    return;
+  }
+
+  // Not signed in -> Prompt Admin Sign In
+  const m = modal({
+    title: 'Admin Sign In',
+    sub: 'Unlock administrative permissions',
+    body: `
+      <div class="modal-body">
+        <p style="font-size:13.5px;color:var(--muted);margin-bottom:16px">
+          Enter your assigned <b>Admin ID</b> (e.g. ADM-xxx) or <b>Super Admin Key</b> to unlock folder creation, rename, move, delete, and overwrite controls.
+        </p>
+        <form id="adminSignInForm">
+          <div class="field">
+            <label for="adminPortalInput" style="display:block;font-size:12.5px;font-weight:600;margin-bottom:6px">Admin ID or Master Key</label>
+            <input id="adminPortalInput" class="input" type="password" placeholder="Enter Admin ID" autocomplete="off" autofocus required style="width:100%;box-sizing:border-box">
+          </div>
+          <div id="adminPortalFeedback" style="font-size:12px;margin-top:8px;min-height:18px;color:var(--muted)"></div>
+        </form>
+      </div>
+    `,
+    foot: `
+      <button class="btn" data-close>Cancel</button>
+      <button class="btn primary" data-admin-submit>Sign In</button>
+    `,
+  });
+
+  const input = $('#adminPortalInput', m.el);
+  const feedback = $('#adminPortalFeedback', m.el);
+  const submitBtn = $('[data-admin-submit]', m.el);
+  const form = $('#adminSignInForm', m.el);
+
+  const doSignIn = async () => {
+    const adminId = input.value.trim();
+    if (!adminId) {
+      input.focus();
+      return;
+    }
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Verifying…';
+    feedback.innerHTML = '<span style="color:var(--muted)">Authenticating with server…</span>';
+
+    try {
+      const res = await api('/auth/admin', {
+        method: 'POST',
+        body: JSON.stringify({ adminId }),
+      });
+      perms.canEdit = true;
+      perms.role = res.role;
+      perms.adminName = res.name;
+      perms.adminId = res.id;
+      m.close();
+      updateAdminUI();
+      render();
+      toast(`Signed in as ${res.name} (${res.role === 'superadmin' ? 'Super Admin' : 'Admin'})`);
+    } catch (err) {
+      feedback.innerHTML = `<span style="color:var(--danger)">${esc(err.message || 'Invalid Admin ID')}</span>`;
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Sign In';
+      input.select();
+    }
+  };
+
+  form.onsubmit = (e) => { e.preventDefault(); doSignIn(); };
+  submitBtn.onclick = () => doSignIn();
+  setTimeout(() => input.focus(), 50);
+}
 
 /* ---------- Routing ---------- */
 let state = { view: 'dir', path: [], data: null };
@@ -745,9 +1251,11 @@ function showContextMenu(e, item = null) {
 
   let itemsHtml = '';
   if (item?.type === 'file') {
+    const isPending = state.data?.files?.find(f => f.name === item.name)?.approval?.status === 'pending';
     itemsHtml = `
       <button class="ctx-menu-item" data-cact="preview">${icon('code')} Open preview</button>
       <button class="ctx-menu-item" data-cact="download">${icon('download')} Download</button>
+      ${isPending ? `<button class="ctx-menu-item" data-cact="approve">${icon('check')} Approve document…</button>` : ''}
       ${canFill(item.name) ? `<button class="ctx-menu-item" data-cact="fill">${icon('edit')} Fill Name &amp; USN…</button>` : ''}
       ${perms.canEdit ? `
         <div class="ctx-menu-divider"></div>
@@ -778,19 +1286,19 @@ function showContextMenu(e, item = null) {
     `;
   } else {
     itemsHtml = `
-      ${perms.canEdit ? `
-        <button class="ctx-menu-item" data-cact="paste" ${!clipboard ? 'disabled' : ''}>
-          ${icon('paste')} Paste ${clipboard ? `"${esc(clipboard.name)}"` : ''} <span class="ctx-menu-shortcut">Ctrl+V</span>
+      ${perms.canEdit && clipboard ? `
+        <button class="ctx-menu-item" data-cact="paste">
+          ${icon('paste')} Paste "${esc(clipboard.name)}" <span class="ctx-menu-shortcut">Ctrl+V</span>
         </button>
         <div class="ctx-menu-divider"></div>
-        <button class="ctx-menu-item" data-cact="newFolder">${icon('folderPlus')} New folder</button>
-        ${!state.path.length ? '' : `
-          <button class="ctx-menu-item" data-cact="uploadFiles">${icon('file')} Upload files</button>
-          <button class="ctx-menu-item" data-cact="uploadFolder">${icon('upload')} Upload folder</button>
-          <button class="ctx-menu-item" data-cact="newDocFile">${icon('word')} New Word doc</button>
-          <button class="ctx-menu-item" data-cact="newDoc">${icon('code')} New code / text file</button>
-        `}
       ` : ''}
+      <button class="ctx-menu-item" data-cact="newFolder">${icon('folderPlus')} New folder</button>
+      ${!state.path.length ? '' : `
+        <button class="ctx-menu-item" data-cact="uploadFiles">${icon('file')} Upload files</button>
+        <button class="ctx-menu-item" data-cact="uploadFolder">${icon('upload')} Upload folder</button>
+        <button class="ctx-menu-item" data-cact="newDocFile">${icon('word')} New Word doc</button>
+        <button class="ctx-menu-item" data-cact="newDoc">${icon('code')} New code / text file</button>
+      `}
     `;
   }
 
@@ -833,7 +1341,8 @@ function handleContextAction(act, item) {
   } else if (act === 'delete' && item) {
     if (item.type === 'folder') moveToTrash(folderApi([...state.path, item.name]), item.name);
     else moveToTrash(`/files/${joinPath([...state.path, item.name])}`, item.name);
-  } else if (act === 'newFolder') createFolder();
+  } else if (act === 'approve' && item) promptApprove(item.name);
+  else if (act === 'newFolder') createFolder();
   else if (act === 'uploadFiles') fileInput.click();
   else if (act === 'uploadFolder') dirInput.click();
   else if (act === 'newDocFile') openDocEditor();
@@ -862,12 +1371,31 @@ document.addEventListener('keydown', (e) => {
     closeContextMenu();
     return;
   }
+  const isCmdOrCtrl = e.ctrlKey || e.metaKey;
+
+  // Ctrl+K / Cmd+K opens Super Admin Portal
+  if (isCmdOrCtrl && e.key.toLowerCase() === 'k') {
+    if (!document.querySelector('.modal-bg') && !document.querySelector('.bg-wd-modal')) {
+      e.preventDefault();
+      openSuperAdminPortal();
+      return;
+    }
+  }
+
+  // Ctrl+J / Cmd+J opens Admin Portal / Sign In
+  if (isCmdOrCtrl && e.key.toLowerCase() === 'j') {
+    if (!document.querySelector('.modal-bg') && !document.querySelector('.bg-wd-modal')) {
+      e.preventDefault();
+      openAdminPortal();
+      return;
+    }
+  }
+
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable || e.target.closest('.CodeMirror') || document.querySelector('.bg-wd-modal')) {
     return;
   }
 
-  const isCmdOrCtrl = e.ctrlKey || e.metaKey;
   if (isCmdOrCtrl && e.key.toLowerCase() === 'c' && selectedItem) {
     e.preventDefault();
     copyItem(selectedItem.type, selectedItem.name);
@@ -926,26 +1454,28 @@ function render() {
   const fillBtn = !isRoot && data?.files.some(f => canFill(f.name))
     ? `<button class="btn" data-act="fill" title="Download copies of documents with your Name and USN filled in">${icon('edit')} Fill Name &amp; USN</button>` : '';
 
-  const actions = !edit ? `${fillBtn} ${zipBtn}` : isRoot
-    ? `${pasteBtn} <button class="btn primary" data-act="newFolder">${icon('plus')} New folder</button>`
-    : `${fillBtn}
-       ${zipBtn}
-       ${pasteBtn}
-       <button class="btn" data-act="newFolder">${icon('folderPlus')} New folder</button>
+  const uploadAndNewActions = isRoot
+    ? (edit ? `<button class="btn primary" data-act="newFolder">${icon('plus')} New folder</button>` : '')
+    : `
+       ${edit ? `<button class="btn" data-act="newFolder">${icon('folderPlus')} New folder</button>` : ''}
+       <button class="btn primary" data-act="uploadFiles">${icon('upload')} Upload files</button>
+       ${edit ? `
        <div class="menu-wrap">
-         <button class="btn" data-act="uploadMenu">${icon('upload')} Upload ${icon('down')}</button>
+         <button class="btn" data-act="uploadMenu">${icon('upload')} More uploads ${icon('down')}</button>
          <div class="menu" hidden>
            <button data-act="uploadFiles">${icon('file')} Files</button>
            <button data-act="uploadFolder">${icon('folder')} Folder</button>
          </div>
        </div>
        <div class="menu-wrap">
-         <button class="btn primary" data-act="newMenu">${icon('plus')} New ${icon('down')}</button>
+         <button class="btn" data-act="newMenu">${icon('plus')} New ${icon('down')}</button>
          <div class="menu" hidden>
            <button data-act="newDocFile">${icon('word')} Word Document (.docx)</button>
            <button data-act="newDoc">${icon('code')} Code / Text file</button>
          </div>
-       </div>`;
+       </div>` : ''}`;
+
+  const actions = `${fillBtn} ${zipBtn} ${pasteBtn} ${uploadAndNewActions}`;
 
   let content;
   if (!data) content = '<div class="spin">Loading…</div>';
@@ -953,21 +1483,21 @@ function render() {
       <div class="empty">
         <div class="big">${icon('folder')}</div>
         <h3>No folders yet</h3>
-        <p>${edit ? 'Create a folder to start saving your code and docs.' : 'Nothing has been saved here yet.'}</p>
+        <p>${edit ? 'Create a folder to start saving your code and docs.' : 'No public folders available yet.'}</p>
         ${edit ? `<div class="actions"><button class="btn primary" data-act="newFolder">${icon('plus')} Create folder</button></div>` : ''}
       </div>` : `
       <div class="empty">
         <div class="big">${icon('file')}</div>
         <h3>This folder is empty</h3>
-        ${edit ? `
-        <p>Write a snippet, upload files or a whole folder, or create a Word document.<br>You can also drag &amp; drop files and folders anywhere.</p>
+        <p>Upload files to save documents and code snippets.</p>
         <div class="actions">
-          <button class="btn" data-act="newFolder">${icon('folderPlus')} New folder</button>
-          ${clipboard ? `<button class="btn accent" data-act="paste">${icon('paste')} Paste ${esc(clipboard.name)}</button>` : ''}
-          <button class="btn" data-act="uploadFiles">${icon('upload')} Upload</button>
+          ${edit ? `<button class="btn" data-act="newFolder">${icon('folderPlus')} New folder</button>` : ''}
+          ${edit && clipboard ? `<button class="btn accent" data-act="paste">${icon('paste')} Paste ${esc(clipboard.name)}</button>` : ''}
+          <button class="btn primary" data-act="uploadFiles">${icon('upload')} Upload files</button>
+          ${edit ? `
           <button class="btn" data-act="newDocFile">${icon('word')} Word doc</button>
-          <button class="btn primary" data-act="newDoc">${icon('code')} Code / doc</button>
-        </div>` : '<p>Nothing in here yet.</p>'}
+          <button class="btn" data-act="newDoc">${icon('code')} Code / doc</button>` : ''}
+        </div>
       </div>`;
   else {
     const showLabels = !isRoot && data.folders.length > 0 && data.files.length > 0;
@@ -1012,11 +1542,38 @@ function render() {
             const isCopied = clipboard?.action === 'copy' && clipboard.type === 'file' &&
               clipboard.path.length === path.length + 1 && clipboard.path.at(-1) === f.name &&
               path.every((p, i) => clipboard.path[i] === p);
+            const isPending = f.approval?.status === 'pending';
+            const uploader = (f.approval?.uploadedBy && f.approval.uploadedBy !== 'Pre-existing' && f.approval.uploadedBy !== 'Anonymous')
+              ? f.approval.uploadedBy
+              : (f.approval?.uploadedBy === 'Anonymous' ? 'Anonymous' : '');
+            const hasAdmin = f.approval?.adminName && f.approval.adminName !== 'Pre-existing File' && f.approval.adminName !== 'system';
+            const approverName = hasAdmin ? f.approval.adminName : (f.approval?.approvedBy && f.approval.approvedBy !== 'system' ? f.approval.approvedBy : '');
+
+            const approvalContent = isPending
+              ? `<div class="approval-action-wrap">
+                   <span class="doc-badge badge-pending" title="Auto-trashes if not approved within 7 days (${esc(f.approval?.timeLeftFormatted || '7 days')})">
+                     ${icon('clock')} ${esc(f.approval?.timeLeftFormatted || '7d')}
+                   </span>
+                   <button class="btn btn-sm btn-approve" data-approve="${esc(f.name)}" title="Admin: Click to enter ID and approve" data-stop>
+                     ${icon('check')} Approve
+                   </button>
+                 </div>`
+              : `<span class="doc-badge badge-approved" title="${approverName ? `Approved by ${esc(approverName)}` : 'Approved'}">
+                   ${icon('check')} ${approverName ? `Approved by ${esc(approverName)}` : 'Approved'}
+                 </span>`;
+
             return `
             <div class="row${isCut ? ' is-cut' : ''}${isCopied ? ' is-copied' : ''}" data-open="${esc(f.name)}" data-file-name="${esc(f.name)}" ${edit ? 'draggable="true"' : ''}>
-              <div class="name">${fileIcon(f.name)}<span title="${esc(f.name)}">${esc(f.name)}</span></div>
-              <div class="meta">${fmtSize(f.size)}</div>
-              <div class="meta">${fmtDate(f.updated)}</div>
+              <div class="name">
+                ${fileIcon(f.name)}
+                <div class="name-col">
+                  <span class="file-title" title="${esc(f.name)}">${esc(f.name)}</span>
+                  ${uploader ? `<span class="file-uploader" title="Uploaded by ${esc(uploader)}">Uploaded by <b>${esc(uploader)}</b></span>` : ''}
+                </div>
+              </div>
+              <div class="meta approval-meta">${approvalContent}</div>
+              <div class="meta size-meta">${fmtSize(f.size)}</div>
+              <div class="meta date-meta">${fmtDate(f.updated)}</div>
               <div class="tools">
                 <a class="icon-btn keep" href="${fileUrl([...path, f.name])}?download" title="Download" data-stop>${icon('download')}</a>
                 <button class="icon-btn more-btn" data-more-file="${esc(f.name)}" title="More actions" aria-label="More actions">${icon('more')}</button>
@@ -1030,7 +1587,7 @@ function render() {
           }).join('')}
         </div>` : ''}
       ${q && !folders.length && !files.length ? '<div class="spin">Nothing matches your search.</div>' : ''}
-      ${!isRoot && edit ? '<div class="hint">Tip: drag &amp; drop files or whole folders anywhere on this page to upload.</div>' : ''}`;
+      ${!isRoot ? '<div class="hint">Tip: drag &amp; drop files or whole folders anywhere on this page to upload.</div>' : ''}`;
   }
 
   app.innerHTML = `
@@ -1052,11 +1609,27 @@ function bindActions() {
   const path = state.path;
   const closeAllMenus = () => app.querySelectorAll('.menu').forEach(m => m.hidden = true);
   const acts = {
-    newFolder: () => { closeAllMenus(); createFolder(); },
-    newDoc: () => { closeAllMenus(); openEditor(); },
-    newDocFile: () => { closeAllMenus(); openDocEditor(); },
+    newFolder: () => {
+      closeAllMenus();
+      if (!perms.canEdit) { toastError('Admin privileges required to create folders. Press Ctrl+J to sign in.'); return; }
+      createFolder();
+    },
+    newDoc: () => {
+      closeAllMenus();
+      if (!perms.canEdit) { toastError('Admin privileges required to create files. Press Ctrl+J to sign in.'); return; }
+      openEditor();
+    },
+    newDocFile: () => {
+      closeAllMenus();
+      if (!perms.canEdit) { toastError('Admin privileges required to create documents. Press Ctrl+J to sign in.'); return; }
+      openDocEditor();
+    },
     uploadFiles: () => { closeAllMenus(); fileInput.click(); },
-    uploadFolder: () => { closeAllMenus(); dirInput.click(); },
+    uploadFolder: () => {
+      closeAllMenus();
+      if (!perms.canEdit) { toastError('Admin privileges required to upload full folders. Press Ctrl+J to sign in.'); return; }
+      dirInput.click();
+    },
     paste: () => { closeAllMenus(); pasteItem(); },
     fill: () => { closeAllMenus(); openFillDialog(); },
     uploadMenu: (e) => {
@@ -1078,6 +1651,17 @@ function bindActions() {
 
   app.querySelectorAll('[data-stop]').forEach(a => a.addEventListener('click', e => e.stopPropagation()));
   app.querySelectorAll('[data-open]').forEach(r => r.onclick = () => openPreview(r.dataset.open));
+
+  app.querySelectorAll('[data-approve]').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    promptApprove(b.dataset.approve);
+  });
+
+  const adminBadgeBtn = $('#adminBadgeBtn');
+  if (adminBadgeBtn && !adminBadgeBtn.dataset.bound) {
+    adminBadgeBtn.dataset.bound = 'true';
+    adminBadgeBtn.onclick = () => openAdminPortal();
+  }
 
   app.querySelectorAll('[data-zip]').forEach(b => b.onclick = (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -1277,6 +1861,7 @@ async function createFolder() {
 async function renameFile(old) {
   const name = await prompt({ title: 'Rename file', label: 'File name', value: old });
   if (!name || name === old) return false;
+  if (isBlockedFile(name)) { toastError('Executable files (.exe, etc.) are blocked'); return false; }
   try {
     await api(`/files/${joinPath([...state.path, old])}`, { method: 'PATCH', body: JSON.stringify({ name }) });
     toast('File renamed'); changed(); return true;
@@ -1316,7 +1901,7 @@ function renderTrash() {
         <h1>Trash</h1>
         <div class="sub">${data ? `${plural(data.items.length, 'item')} · deleted forever after ${data.days} days` : 'Loading…'}</div>
       </div>
-      <div class="actions">${data?.items.length ? `<button class="btn danger" data-empty>${icon('trash')} Empty trash</button>` : ''}</div>
+      <div class="actions">${perms.canEdit && data?.items.length ? `<button class="btn danger" data-empty>${icon('trash')} Empty trash</button>` : ''}</div>
     </div>
     ${!data ? '<div class="spin">Loading…</div>' : !data.items.length ? `
       <div class="empty">
@@ -1338,10 +1923,11 @@ function renderTrash() {
             </div>
             <div class="meta">${i.size ? fmtSize(i.size) : '—'}</div>
             <div class="meta" title="Deleted ${new Date(i.deletedAt).toLocaleString()}">${daysLeft(i)}d left</div>
+            ${perms.canEdit ? `
             <div class="tools">
               <button class="btn small" data-restore="${esc(i.id)}">${icon('restore')} Restore</button>
               <button class="icon-btn danger" data-forever="${esc(i.id)}" data-name="${esc(name)}" title="Delete forever">${icon('close')}</button>
-            </div>
+            </div>` : '<div class="tools"></div>'}
           </div>`;
         }).join('')}
         ${q && !items.length ? '<div class="spin">Nothing matches your search.</div>' : ''}
@@ -1367,8 +1953,8 @@ function renderTrash() {
 }
 
 /* ---------- Upload ---------- */
-async function uploadOne(parts, file, { overwrite = false, onProgress } = {}) {
-  // Direct presigned upload to Supabase Storage (bypasses Netlify 6MB serverless proxy limit)
+async function uploadOne(parts, file, { overwrite = false, onProgress, uploaderName = '' } = {}) {
+  // Direct presigned upload to cloud storage (Backblaze B2 / Supabase, bypasses Netlify 6MB serverless proxy limit)
   let sign;
   try {
     sign = await api('/upload-sign', {
@@ -1377,7 +1963,9 @@ async function uploadOne(parts, file, { overwrite = false, onProgress } = {}) {
         path: parts,
         overwrite,
         size: file.size,
+        contentType: file.type || 'application/octet-stream',
         mkdirs: true,
+        uploadedBy: uploaderName,
       }),
     });
   } catch (e) {
@@ -1388,7 +1976,8 @@ async function uploadOne(parts, file, { overwrite = false, onProgress } = {}) {
     await new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('PUT', sign.uploadUrl);
-      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      const mimeType = sign.contentType || file.type || 'application/octet-stream';
+      xhr.setRequestHeader('Content-Type', mimeType);
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded);
       xhr.onload = () => {
         if (xhr.status < 300) return resolve();
@@ -1405,10 +1994,10 @@ async function uploadOne(parts, file, { overwrite = false, onProgress } = {}) {
       xhr.send(file);
     });
 
-    // Notify backend to update usage and clear cache
+    // Notify backend to update usage, clear cache, and record upload with uploaderName
     await api('/upload-complete', {
       method: 'POST',
-      body: JSON.stringify({ path: parts, size: file.size }),
+      body: JSON.stringify({ path: parts, size: file.size, uploadedBy: uploaderName }),
     });
     return;
   }
@@ -1416,8 +2005,15 @@ async function uploadOne(parts, file, { overwrite = false, onProgress } = {}) {
   // Fallback to server-proxied upload (for local disk backend)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    const qs = ['mkdirs=1', overwrite && 'overwrite=1'].filter(Boolean).join('&');
+    const qs = [
+      'mkdirs=1',
+      overwrite && 'overwrite=1',
+      uploaderName && `uploadedBy=${encodeURIComponent(uploaderName)}`,
+    ].filter(Boolean).join('&');
     xhr.open('PUT', `${fileUrl(parts)}?${qs}`);
+    if (uploaderName) {
+      xhr.setRequestHeader('X-Uploaded-By', encodeURIComponent(uploaderName));
+    }
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded);
     xhr.onload = () => {
       if (xhr.status < 300) return resolve();
@@ -1443,7 +2039,7 @@ function setProgress(p) {
 // items: [{ file: File, rel: ['sub', 'dir', 'name.ext'] }] relative to the current folder.
 async function uploadItems(items, skipped = 0) {
   const base = state.path;
-  if (state.view !== 'dir' || !base.length || !perms.canEdit) return;
+  if (state.view !== 'dir' || !base.length) return;
 
   const maxBytes = (perms.maxUploadMb || 25) * 1024 * 1024;
   const tooLarge = items.filter(i => i.file.size > maxBytes);
@@ -1452,10 +2048,31 @@ async function uploadItems(items, skipped = 0) {
     items = items.filter(i => i.file.size <= maxBytes);
   }
 
+  // Filter out executable and virus files
+  const blocked = items.filter(i => isBlockedFile(i.file.name));
+  if (blocked.length) {
+    toastError(`Executable files (.exe, etc.) cannot be uploaded: ${blocked.map(i => i.file.name).slice(0, 3).join(', ')}${blocked.length > 3 ? '…' : ''}`);
+    items = items.filter(i => !isBlockedFile(i.file.name));
+  }
+
   if (!items.length) {
     if (skipped) toast(`Skipped ${plural(skipped, 'file')} (.git, node_modules, …)`);
     return;
   }
+
+  // Prompt for uploader name (User can enter any name)
+  const defaultUploader = localStorage.getItem('devlocker_uploader_name') || '';
+  const uploaderInput = await prompt({
+    title: 'Upload Document',
+    label: 'Your Name (Uploaded by):',
+    value: defaultUploader,
+    confirm: 'Upload',
+    placeholder: 'Enter your name (e.g. John Doe)',
+  });
+  if (uploaderInput === null) return; // User cancelled
+  const uploaderName = uploaderInput.trim() || 'Anonymous';
+  localStorage.setItem('devlocker_uploader_name', uploaderName);
+
   const totalBytes = items.reduce((s, i) => s + i.file.size, 0) || 1;
   let doneBytes = 0, ok = 0, stop = false;
   const conflicts = [], failed = [];
@@ -1464,6 +2081,7 @@ async function uploadItems(items, skipped = 0) {
     try {
       await uploadOne([...base, ...item.rel], item.file, {
         overwrite, onProgress: (loaded) => setProgress((doneBytes + loaded) / totalBytes),
+        uploaderName,
       });
       ok++;
     } catch (e) {
@@ -1503,7 +2121,7 @@ async function uploadItems(items, skipped = 0) {
   changed();
 }
 
-const keepFile = (rel) => !rel.some((p, i) => (i < rel.length - 1 ? SKIP_DIRS.has(p) : SKIP_FILES.has(p)));
+const keepFile = (rel) => !isBlockedFile(rel.at(-1)) && !rel.some((p, i) => (i < rel.length - 1 ? SKIP_DIRS.has(p) : SKIP_FILES.has(p)));
 
 function fromFileList(list) {
   const all = [...list].map(f => ({ file: f, rel: (f.webkitRelativePath || f.name).split('/').filter(Boolean) }));
@@ -1628,6 +2246,7 @@ async function openEditor(existing = null, content = '') {
     if (!name) { nameIn.focus(); return toastError('Give the file a name'); }
     if (name.includes('/')) return toastError('File name can’t contain “/”');
     if (!/\.[^.]+$/.test(name) && !/^(dockerfile|makefile)$/i.test(name)) name += '.txt';
+    if (isBlockedFile(name)) { nameIn.focus(); return toastError('Executable files (.exe, etc.) are blocked'); }
     const file = new File([cm.getValue()], name, { type: 'text/plain' });
     saving = true;
     try {
@@ -3613,11 +4232,27 @@ async function openPreview(name) {
   const isDoc = k === 'docx';
   const edit = perms.canEdit;
 
+  const isPending = file?.approval?.status === 'pending';
+  const uploader = (file?.approval?.uploadedBy && file.approval.uploadedBy !== 'Pre-existing') ? file.approval.uploadedBy : '';
+  const hasAdmin = file?.approval?.adminName && file.approval.adminName !== 'Pre-existing File' && file.approval.adminName !== 'system';
+  const approver = hasAdmin ? file.approval.adminName : (file?.approval?.approvedBy && file.approval.approvedBy !== 'system' ? file.approval.approvedBy : '');
+
+  const approvalParts = [];
+  if (isPending) {
+    approvalParts.push(`<span class="doc-badge badge-pending">${icon('clock')} Pending (${esc(file?.approval?.timeLeftFormatted || '7d')})</span>`);
+    if (uploader) approvalParts.push(`Uploaded by <b>${esc(uploader)}</b>`);
+  } else {
+    approvalParts.push(`<span class="doc-badge badge-approved">${icon('check')} ${approver ? `Approved by <b>${esc(approver)}</b>` : 'Approved'}</span>`);
+    if (uploader) approvalParts.push(`Uploaded by <b>${esc(uploader)}</b>`);
+  }
+  const approvalHtml = approvalParts.join(' · ');
+
   const m = modal({
     title: name,
-    sub: [esc(state.path.join(' / ')), file && fmtSize(file.size), file && fmtDate(file.updated)].filter(Boolean).join(' · '),
+    sub: [esc(state.path.join(' / ')), file && fmtSize(file.size), file && fmtDate(file.updated), approvalHtml].filter(Boolean).join(' · '),
     wide: true,
     headTools: `
+      ${isPending ? `<button class="btn btn-sm btn-approve" data-approve-preview="${esc(name)}">${icon('check')} Approve</button>` : ''}
       ${textual ? `<button class="icon-btn" data-copy title="Copy contents">${icon('copy')}</button>` : ''}
       ${(textual || isDoc) && edit ? `<button class="icon-btn" data-edit title="Edit in browser">${icon('edit')}</button>` : ''}
       <button class="icon-btn" data-link title="Copy download link">${icon('link')}</button>
@@ -3637,6 +4272,10 @@ async function openPreview(name) {
   let docBuffer = null, docWrap = null, docDirty = false;
   let docRaw = null; // a real Word (.docx) file: opens in the full Word editor
 
+  $('[data-approve-preview]', m.el)?.addEventListener('click', () => {
+    m.close();
+    promptApprove(name);
+  });
   $('[data-link]', m.el).onclick = () => copy(`${location.origin}${url}?download`, 'Download link copied');
   if (edit) {
     $('[data-copy-item]', m.el)?.addEventListener('click', () => copyItem('file', name));
@@ -3849,15 +4488,185 @@ const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+const FILL_TEMPLATES = {
+  'classic': {
+    id: 'classic',
+    shortName: 'Template 1',
+    name: 'Template 1: Classic Academic',
+    subtitle: 'Times New Roman · 12pt · 1.5 line · Justified',
+    preview: 'Formal University manual style',
+    fontClass: 'font-classic',
+    font: 'Times New Roman',
+    sizeHalfPt: '24', // 12pt
+    lineSpacing: '360', // 1.5 line
+    align: 'both',
+    spaceAfter: '120',
+    revBase: 12,
+    timeBase: 145,
+  },
+  'modern': {
+    id: 'modern',
+    shortName: 'Template 2',
+    name: 'Template 2: Modern Tech',
+    subtitle: 'Calibri / Aptos · 11pt · 1.15 line · Left align',
+    preview: 'Clean corporate report with accent bar',
+    fontClass: 'font-modern',
+    font: 'Calibri',
+    sizeHalfPt: '22', // 11pt
+    lineSpacing: '276', // 1.15 line
+    align: 'left',
+    spaceAfter: '160',
+    revBase: 8,
+    timeBase: 95,
+  },
+  'technical': {
+    id: 'technical',
+    shortName: 'Template 3',
+    name: 'Template 3: Technical Lab',
+    subtitle: 'Arial · 10.5pt · 1.25 line · High-density Tech',
+    preview: 'Engineering & lab specification',
+    fontClass: 'font-tech',
+    font: 'Arial',
+    sizeHalfPt: '21', // 10.5pt
+    lineSpacing: '300', // 1.25 line
+    align: 'both',
+    spaceAfter: '100',
+    revBase: 15,
+    timeBase: 175,
+  },
+  'editorial': {
+    id: 'editorial',
+    shortName: 'Template 4',
+    name: 'Template 4: Elegant Editorial',
+    subtitle: 'Georgia · 11.5pt · 1.35 line · Minimalist Serif',
+    preview: 'Understated typography & clean margins',
+    fontClass: 'font-editorial',
+    font: 'Georgia',
+    sizeHalfPt: '23', // 11.5pt
+    lineSpacing: '324', // 1.35 line
+    align: 'both',
+    spaceAfter: '140',
+    revBase: 6,
+    timeBase: 80,
+  },
+};
+
 const canFill = (name) => ext(name) === 'docx' || isTextual(name);
 
 function loadFillPrefs() {
-  const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf' };
+  const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf', template: 'classic' };
   try { return { ...defaults, ...JSON.parse(localStorage.getItem(FILL_PREFS_KEY) || '{}') }; }
   catch { return defaults; }
 }
 function saveFillPrefs(p) {
   try { localStorage.setItem(FILL_PREFS_KEY, JSON.stringify(p)); } catch {}
+}
+
+async function applyTemplateToDocx(zip, templateId = 'classic', studentInfo = {}) {
+  const tpl = FILL_TEMPLATES[templateId] || FILL_TEMPLATES['classic'];
+
+  // 1. Update word/styles.xml default fonts
+  if (zip.file('word/styles.xml')) {
+    try {
+      const sXml = await zip.file('word/styles.xml').async('string');
+      const sDoc = new DOMParser().parseFromString(sXml, 'application/xml');
+      const rFonts = sDoc.getElementsByTagNameNS(W_NS, 'rFonts');
+      for (const rf of rFonts) {
+        rf.setAttributeNS(W_NS, 'w:ascii', tpl.font);
+        rf.setAttributeNS(W_NS, 'w:hAnsi', tpl.font);
+        rf.setAttributeNS(W_NS, 'w:cs', tpl.font);
+      }
+      zip.file('word/styles.xml', new XMLSerializer().serializeToString(sDoc));
+    } catch {}
+  }
+
+  // 2. Update word/document.xml typography (font, alignment, spacing)
+  if (zip.file('word/document.xml')) {
+    try {
+      const dXml = await zip.file('word/document.xml').async('string');
+      const doc = new DOMParser().parseFromString(dXml, 'application/xml');
+      const body = doc.getElementsByTagNameNS(W_NS, 'body')[0];
+      if (body) {
+        const paras = body.getElementsByTagNameNS(W_NS, 'p');
+        for (const p of paras) {
+          let pPr = p.getElementsByTagNameNS(W_NS, 'pPr')[0];
+          if (!pPr) {
+            pPr = doc.createElementNS(W_NS, 'w:pPr');
+            p.insertBefore(pPr, p.firstChild);
+          }
+          let jc = pPr.getElementsByTagNameNS(W_NS, 'jc')[0];
+          if (!jc) {
+            jc = doc.createElementNS(W_NS, 'w:jc');
+            pPr.appendChild(jc);
+          }
+          jc.setAttributeNS(W_NS, 'w:val', tpl.align);
+
+          let spacing = pPr.getElementsByTagNameNS(W_NS, 'spacing')[0];
+          if (!spacing) {
+            spacing = doc.createElementNS(W_NS, 'w:spacing');
+            pPr.appendChild(spacing);
+          }
+          spacing.setAttributeNS(W_NS, 'w:line', tpl.lineSpacing);
+          spacing.setAttributeNS(W_NS, 'w:lineRule', 'auto');
+          if (tpl.spaceAfter) spacing.setAttributeNS(W_NS, 'w:after', tpl.spaceAfter);
+
+          const runs = p.getElementsByTagNameNS(W_NS, 'r');
+          for (const r of runs) {
+            let rPr = r.getElementsByTagNameNS(W_NS, 'rPr')[0];
+            if (!rPr) {
+              rPr = doc.createElementNS(W_NS, 'w:rPr');
+              r.insertBefore(rPr, r.firstChild);
+            }
+            let rFonts = rPr.getElementsByTagNameNS(W_NS, 'rFonts')[0];
+            if (!rFonts) {
+              rFonts = doc.createElementNS(W_NS, 'w:rFonts');
+              rPr.appendChild(rFonts);
+            }
+            rFonts.setAttributeNS(W_NS, 'w:ascii', tpl.font);
+            rFonts.setAttributeNS(W_NS, 'w:hAnsi', tpl.font);
+            rFonts.setAttributeNS(W_NS, 'w:cs', tpl.font);
+          }
+        }
+        zip.file('word/document.xml', new XMLSerializer().serializeToString(doc));
+      }
+    } catch {}
+  }
+
+  // 3. Update docProps/core.xml author metadata
+  if (zip.file('docProps/core.xml')) {
+    try {
+      const cXml = await zip.file('docProps/core.xml').async('string');
+      const cDoc = new DOMParser().parseFromString(cXml, 'application/xml');
+      const DC_NS = 'http://purl.org/dc/elements/1.1/';
+      const CORE_NS = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties';
+
+      if (studentInfo.name) {
+        let creator = cDoc.getElementsByTagNameNS(DC_NS, 'creator')[0];
+        if (!creator) {
+          creator = cDoc.createElementNS(DC_NS, 'dc:creator');
+          cDoc.documentElement.appendChild(creator);
+        }
+        creator.textContent = studentInfo.name;
+
+        let lastMod = cDoc.getElementsByTagNameNS(CORE_NS, 'lastModifiedBy')[0];
+        if (!lastMod) {
+          lastMod = cDoc.createElementNS(CORE_NS, 'cp:lastModifiedBy');
+          cDoc.documentElement.appendChild(lastMod);
+        }
+        lastMod.textContent = studentInfo.name;
+      }
+
+      let rev = cDoc.getElementsByTagNameNS(CORE_NS, 'revision')[0];
+      if (!rev) {
+        rev = cDoc.createElementNS(CORE_NS, 'cp:revision');
+        cDoc.documentElement.appendChild(rev);
+      }
+      const seed = (studentInfo.usn || studentInfo.name || '').split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
+      rev.textContent = String(tpl.revBase + (seed % 7));
+
+      zip.file('docProps/core.xml', new XMLSerializer().serializeToString(cDoc));
+    } catch {}
+  }
 }
 
 // Replace `find` across a run of <w:t> nodes. Word often splits a word like
@@ -3917,7 +4726,7 @@ async function countPlaceholders(name, data, keys) {
   return counts;
 }
 
-async function fillDocx(buf, pairs) {
+async function fillDocx(buf, pairs, templateId = 'classic', studentInfo = {}) {
   await need('docx');
   const zip = await JSZip.loadAsync(buf);
   const parts = Object.keys(zip.files).filter(p => DOCX_TEXT_PARTS.test(p));
@@ -3937,11 +4746,15 @@ async function fillDocx(buf, pairs) {
       count += here;
     }
   }
+
+  // Apply selected template typography, layout, and metadata
+  await applyTemplateToDocx(zip, templateId, studentInfo);
+
   const blob = await zip.generateAsync({ type: 'blob', mimeType: DOCX_MIME, compression: 'DEFLATE' });
   return { blob, count };
 }
 
-function fillText(text, pairs) {
+function fillText(text, pairs, templateId = 'classic', studentInfo = {}) {
   let count = 0;
   for (const [find, repl] of pairs) {
     if (!find) continue;
@@ -3949,6 +4762,25 @@ function fillText(text, pairs) {
     count += pieces.length - 1;
     text = pieces.join(repl);
   }
+
+  const name = studentInfo.name || '';
+  const usn = studentInfo.usn || '';
+  if (name || usn) {
+    let header = '';
+    if (templateId === 'classic') {
+      header = `/* ========================================================\n * Academic Laboratory Manual\n * Student Name: ${name}\n * USN:          ${usn}\n * Submission:   Academic Year 2026\n * ======================================================== */\n\n`;
+    } else if (templateId === 'modern') {
+      header = `// --------------------------------------------------------\n// Author: ${name} | USN: ${usn}\n// Date: ${new Date().toLocaleDateString()}\n// --------------------------------------------------------\n\n`;
+    } else if (templateId === 'technical') {
+      header = `/**\n * @file Implementation\n * @author ${name} (${usn})\n * @status Verified\n */\n\n`;
+    } else if (templateId === 'editorial') {
+      header = `# Submitted by: ${name} (${usn})\n\n`;
+    }
+    if (header && !text.includes(name)) {
+      text = header + text;
+    }
+  }
+
   return { blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), text, count };
 }
 
@@ -4396,6 +5228,53 @@ function openFillDialog(preselect = null) {
           <div class="field"><label>Name</label><input class="input" data-f="name" value="${esc(prefs.name)}" placeholder="e.g. Rahul Sharma" spellcheck="false"></div>
           <div class="field"><label>USN</label><input class="input" data-f="usn" value="${esc(prefs.usn)}" placeholder="e.g. 1XX21CS001" spellcheck="false"></div>
         </div>
+        <div class="field">
+          <label style="font-weight:600;font-size:12.5px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
+            <span>Select Output Template</span>
+            <span style="font-size:11px;font-weight:400;color:var(--muted)">Different template per member</span>
+          </label>
+          <div class="template-picker-grid">
+            <label class="tpl-card ${prefs.template === 'classic' ? 'selected' : ''}">
+              <input type="radio" name="fillTpl" value="classic" ${prefs.template === 'classic' ? 'checked' : ''} hidden>
+              <div class="tpl-card-top">
+                <span class="tpl-badge">Template 1</span>
+              </div>
+              <div class="tpl-title">Classic Academic</div>
+              <div class="tpl-meta">Times New Roman · 12pt · 1.5 line · Justified</div>
+              <div class="tpl-preview-tag font-classic">Formal University manual style</div>
+            </label>
+
+            <label class="tpl-card ${prefs.template === 'modern' ? 'selected' : ''}">
+              <input type="radio" name="fillTpl" value="modern" ${prefs.template === 'modern' ? 'checked' : ''} hidden>
+              <div class="tpl-card-top">
+                <span class="tpl-badge">Template 2</span>
+              </div>
+              <div class="tpl-title">Modern Tech</div>
+              <div class="tpl-meta">Calibri · 11pt · 1.15 line · Left align</div>
+              <div class="tpl-preview-tag font-modern">Clean corporate report with accent bar</div>
+            </label>
+
+            <label class="tpl-card ${prefs.template === 'technical' ? 'selected' : ''}">
+              <input type="radio" name="fillTpl" value="technical" ${prefs.template === 'technical' ? 'checked' : ''} hidden>
+              <div class="tpl-card-top">
+                <span class="tpl-badge">Template 3</span>
+              </div>
+              <div class="tpl-title">Technical Lab</div>
+              <div class="tpl-meta">Arial · 10.5pt · 1.25 line · High-density</div>
+              <div class="tpl-preview-tag font-tech">Engineering &amp; lab specification</div>
+            </label>
+
+            <label class="tpl-card ${prefs.template === 'editorial' ? 'selected' : ''}">
+              <input type="radio" name="fillTpl" value="editorial" ${prefs.template === 'editorial' ? 'checked' : ''} hidden>
+              <div class="tpl-card-top">
+                <span class="tpl-badge">Template 4</span>
+              </div>
+              <div class="tpl-title">Elegant Editorial</div>
+              <div class="tpl-meta">Georgia · 11.5pt · 1.35 line · Serif</div>
+              <div class="tpl-preview-tag font-editorial">Understated typography &amp; clean margins</div>
+            </label>
+          </div>
+        </div>
         <details class="fill-keys">
           <summary>Placeholders to replace: <code>${esc(prefs.nameKey)}</code> and <code>${esc(prefs.usnKey)}</code></summary>
           <div class="fill-grid">
@@ -4499,6 +5378,15 @@ function openFillDialog(preselect = null) {
   }));
   scan();
 
+  m.el.querySelectorAll('.tpl-card').forEach(card => {
+    card.onclick = () => {
+      m.el.querySelectorAll('.tpl-card').forEach(c => c.classList.remove('selected'));
+      card.classList.add('selected');
+      const radio = card.querySelector('input[type="radio"]');
+      if (radio) radio.checked = true;
+    };
+  });
+
   const previewBtn = $('[data-preview]', m.el);
   const busy = (on, text) => {
     okBtn.disabled = previewBtn.disabled = on;
@@ -4510,7 +5398,8 @@ function openFillDialog(preselect = null) {
   // Reads the form; returns null (and focuses Name) when nothing to fill.
   const collect = () => {
     const format = $('input[name="fillFmt"]:checked', m.el)?.value || 'pdf';
-    const p = { name: val('name').trim(), usn: val('usn').trim(), nameKey: val('nameKey'), usnKey: val('usnKey'), format };
+    const template = $('input[name="fillTpl"]:checked', m.el)?.value || 'classic';
+    const p = { name: val('name').trim(), usn: val('usn').trim(), nameKey: val('nameKey'), usnKey: val('usnKey'), format, template };
     if (!p.name && !p.usn) { $('[data-f="name"]', m.el).focus(); return null; }
     saveFillPrefs(p);
     const pairs = [];
@@ -4519,14 +5408,18 @@ function openFillDialog(preselect = null) {
     return { p, pairs, selected: boxes.filter(b => b.checked).map(b => b.dataset.file) };
   };
 
-  const fillAll = async (selected, pairs) => {
+  const fillAll = async (selected, pairs, template = 'classic', studentInfo = {}) => {
     const out = [];
+    const tplLabel = FILL_TEMPLATES[template]?.shortName || 'Template';
     for (const [i, name] of selected.entries()) {
-      busy(true, `Filling ${i + 1}/${selected.length}…`);
+      busy(true, `Applying ${tplLabel} (${i + 1}/${selected.length})…`);
       const data = await getData(name);
       const r = ext(name) === 'docx'
-        ? await fillDocx(data, pairs).catch(() => { throw new Error(`"${name}" is not a valid .docx file`); })
-        : fillText(data, pairs);
+        ? await fillDocx(data, pairs, template, studentInfo).catch((err) => {
+            console.error('fillDocx error:', err);
+            throw new Error(`"${name}" is not a valid .docx file`);
+          })
+        : fillText(data, pairs, template, studentInfo);
       out.push({ name, blob: r.blob, text: r.text, count: r.count });
     }
     return out;
@@ -4534,7 +5427,7 @@ function openFillDialog(preselect = null) {
 
   // `fromPreview` (optional) holds what the preview showed, including edits.
   const download = async ({ p, pairs, selected }, fromPreview = null) => {
-    let out = await fillAll(selected, pairs);
+    let out = await fillAll(selected, pairs, p.template, { name: p.name, usn: p.usn });
     let unapplied = 0;
     const missed = out.filter(o => !o.count && !fromPreview?.find(v => v.name === o.name)?.edited).map(o => o.name);
     if (fromPreview) {
@@ -4593,7 +5486,7 @@ function openFillDialog(preselect = null) {
       // Wrap each replacement in private-use sentinels so the preview can
       // highlight exactly what changed (and nothing that was already there).
       const marked = job.pairs.map(([f, r]) => [f, `${MARK_OPEN}${r}${MARK_CLOSE}`]);
-      const out = await fillAll(job.selected, marked);
+      const out = await fillAll(job.selected, marked, job.p.template, { name: job.p.name, usn: job.p.usn });
       busy(false);
       openFillPreview(out, (items) => download(job, items).catch(err => { toastError(err.message); busy(false); }));
     } catch (err) { toastError(err.message); busy(false); }
@@ -4632,17 +5525,34 @@ function renderLock() {
 
 async function start() {
   try {
+    // Refresh or page reload always logs out both Admin and Super Admin
+    await fetch('/api/auth/admin', { method: 'DELETE' });
+  } catch {}
+
+  try {
     const s = await (await fetch('/api/status')).json();
     if (s.locked && !s.authorized) return renderLock();
-    perms.editLocked = s.editLocked;
-    perms.canEdit = s.canEdit;
     if (s.maxUploadMb) perms.maxUploadMb = s.maxUploadMb;
+    perms.canEdit = Boolean(s.canEdit);
+    perms.role = s.role || 'user';
+    perms.adminName = s.adminName || null;
+    perms.adminId = s.adminId || null;
+    perms.isSuperAdmin = Boolean(s.isSuperAdmin);
   } catch {}
-  renderEditLock();
+  updateAdminUI();
   route();
   loadUsage();
 }
 start();
+
+// Reset admin session when unloading or refreshing the page
+window.addEventListener('pagehide', () => {
+  if (perms.canEdit) {
+    try {
+      fetch('/api/auth/admin', { method: 'DELETE', keepalive: true }).catch(() => {});
+    } catch {}
+  }
+});
 
 /* ---------- Offline support ----------
    sw.js keeps the app and every folder/file you've opened, so the site (and

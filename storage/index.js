@@ -11,13 +11,24 @@ const TRASH_DAYS = 30;
 const DAY = 24 * 60 * 60 * 1000;
 
 function createStorage(env, rootDir) {
-  const backend = env.SUPABASE_URL
-    ? require('./supabase')({
-        url: env.SUPABASE_URL,
-        key: env.SUPABASE_SERVICE_KEY || (() => { throw new Error('SUPABASE_SERVICE_KEY is required when SUPABASE_URL is set'); })(),
-        bucket: env.SUPABASE_BUCKET || 'code-saver',
-      })
-    : require('./local')({ dataDir: env.DATA_DIR || path.join(rootDir, 'data') });
+  let backend;
+  if (env.B2_BUCKET_NAME && env.B2_ACCESS_KEY_ID && env.B2_SECRET_ACCESS_KEY) {
+    backend = require('./b2')({
+      endpoint: env.B2_ENDPOINT || 'https://s3.eu-central-003.backblazeb2.com',
+      region: env.B2_REGION || 'eu-central-003',
+      bucket: env.B2_BUCKET_NAME,
+      accessKeyId: env.B2_ACCESS_KEY_ID,
+      secretAccessKey: env.B2_SECRET_ACCESS_KEY,
+    });
+  } else if (env.SUPABASE_URL) {
+    backend = require('./supabase')({
+      url: env.SUPABASE_URL,
+      key: env.SUPABASE_SERVICE_KEY || (() => { throw new Error('SUPABASE_SERVICE_KEY is required when SUPABASE_URL is set'); })(),
+      bucket: env.SUPABASE_BUCKET || 'code-saver',
+    });
+  } else {
+    backend = require('./local')({ dataDir: env.DATA_DIR || path.join(rootDir, 'data') });
+  }
 
   const cache = createCache(env);
   const toKey = (parts) => (parts && parts.length ? parts.join('/') : '__root__');
@@ -228,6 +239,8 @@ function createStorage(env, rootDir) {
   const writeText = (parts, text) => backend.writeFile(parts, Readable.from([Buffer.from(text)]), {
     overwrite: true, maxBytes: 1e6, length: Buffer.byteLength(text),
   });
+  s.readText = readText;
+  s.writeText = writeText;
 
   const keepAlive = async (dir) => { if (dir.length) await backend.createFolder(dir); };
 

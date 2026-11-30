@@ -8,16 +8,17 @@ const zlib = require('node:zlib');
 const { httpError, isReserved, streamToBuffer } = require('./storage/util');
 const { createStorage, TRASH_DAYS } = require('./storage');
 const { createZip } = require('./storage/zip');
+const { approvalManager, APPROVAL_WINDOW_MS, getLiveEnv } = require('./storage/approval');
 
 // Load .env if present (Node 20.12+).
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_UPLOAD = (Number(process.env.MAX_UPLOAD_MB) || 25) * 1024 * 1024;
-const STORAGE_LIMIT = (Number(process.env.STORAGE_LIMIT_MB) || 1024) * 1024 * 1024;
+const defaultStorageLimitMb = (process.env.B2_BUCKET_NAME || process.env.B2_APPLICATION_KEY_ID || process.env.B2_ACCESS_KEY_ID) ? 10240 : 1024;
+const STORAGE_LIMIT = (Number(process.env.STORAGE_LIMIT_MB) || defaultStorageLimitMb) * 1024 * 1024;
 const KEEP_ALIVE_HOURS = process.env.KEEP_ALIVE_HOURS !== undefined ? Number(process.env.KEEP_ALIVE_HOURS) : 6;
-const ACCESS_KEY = process.env.ACCESS_KEY || ''; // optional: needed to open the site at all
-const EDIT_KEY = process.env.EDIT_KEY || '';     // optional: needed to change anything (view-only mode)
+const getAccessKey = () => (getLiveEnv().ACCESS_KEY && String(getLiveEnv().ACCESS_KEY).trim()) || '';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const storage = createStorage(process.env, __dirname);
@@ -39,10 +40,30 @@ function validName(name) {
     !isReserved(name) && name.trim() === name;
 }
 
+// Blocked executables, malware, scripts, installers and dangerous files
+const BLOCKED_EXTS = new Set([
+  '.exe', '.dll', '.so', '.dylib', '.com', '.scr', '.pif', '.application', '.gadget',
+  '.msi', '.msp', '.cpl', '.msc', '.jar', '.bin', '.sys', '.drv',
+  '.bat', '.cmd', '.vbs', '.vbe', '.wsf', '.wsc', '.hta',
+  '.ps1', '.ps1xml', '.ps2', '.ps2xml', '.psc1', '.psc2',
+  '.reg', '.inf', '.isu',
+  '.app', '.pkg', '.dmg', '.deb', '.rpm', '.apk',
+  '.lnk', '.url'
+]);
+
+function isBlockedExecutable(name) {
+  if (!name || typeof name !== 'string') return false;
+  const ext = path.extname(name).toLowerCase();
+  return BLOCKED_EXTS.has(ext);
+}
+
 const MAX_DEPTH = 32;
 function checkPath(parts, what) {
   if (parts.length > MAX_DEPTH) throw httpError(400, 'Folder nesting too deep');
   if (!parts.every(validName)) throw httpError(400, `Invalid ${what} name`);
+  if (what === 'file' && isBlockedExecutable(parts.at(-1))) {
+    throw httpError(400, 'Executable and dangerous files (.exe, etc.) cannot be uploaded');
+  }
 }
 
 function send(res, status, body, headers = {}) {
@@ -67,25 +88,207 @@ function keyMatches(given, expected) {
   const a = Buffer.from(String(given || '')), b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-const canView = (req) => !ACCESS_KEY || keyMatches(cookie(req, 'key'), ACCESS_KEY);
-const canEdit = (req) => !EDIT_KEY || keyMatches(cookie(req, 'ekey'), EDIT_KEY);
+const canView = (req) => !getAccessKey() || keyMatches(cookie(req, 'key'), getAccessKey());
 function setCookie(req, name, value, maxAge) {
   const secure = req.headers['x-forwarded-proto'] === 'https' || req.socket?.encrypted ? '; Secure' : '';
-  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+  const maxAgeStr = typeof maxAge === 'number' ? `; Max-Age=${maxAge}` : '';
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax${maxAgeStr}${secure}`;
 }
 
-async function handleAuth(req, res, url) {
-  const scope = url.searchParams.get('scope') === 'edit' ? 'edit' : 'view';
-  const [name, expected] = scope === 'edit' ? ['ekey', EDIT_KEY] : ['key', ACCESS_KEY];
-  if (req.method === 'DELETE') return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, name, '', 0) });
+async function handleAuth(req, res) {
+  if (req.method === 'DELETE') return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, 'key', '', 0) });
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
   const { key } = await readJson(req);
+  const expected = getAccessKey();
   if (!expected) return send(res, 200, { ok: true });
   if (!keyMatches(key, expected)) {
     await new Promise(r => setTimeout(r, 400)); // slow down guessing
     throw httpError(401, 'Wrong key');
   }
-  return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, name, key, 60 * 60 * 24 * 365) });
+  return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, 'key', key, 60 * 60 * 24 * 365) });
+}
+
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (forwarded) {
+    const first = forwarded.split(',')[0].trim();
+    if (first) return first;
+  }
+  return req.socket?.remoteAddress || '127.0.0.1';
+}
+
+function canSuperAdmin(req) {
+  const headerKey = req.headers['x-super-key'];
+  const cookieKey = cookie(req, 'skey');
+  return approvalManager.verifySuperAdmin(headerKey || cookieKey);
+}
+
+function getAdminSession(req) {
+  if (canSuperAdmin(req)) {
+    return { role: 'superadmin', id: 'superadmin', name: 'Super Admin', isSuper: true };
+  }
+  const headerId = req.headers['x-admin-id'];
+  const cookieId = cookie(req, 'admin_id');
+  const adminId = headerId || cookieId;
+  if (!adminId) return null;
+  const verified = approvalManager.verifyAdmin(adminId);
+  if (verified) {
+    return { role: verified.isSuper ? 'superadmin' : 'admin', ...verified };
+  }
+  return null;
+}
+
+function canAdmin(req) {
+  return Boolean(getAdminSession(req));
+}
+
+async function handleAdminAuth(req, res) {
+  if (req.method === 'DELETE') {
+    return send(res, 200, { ok: true }, {
+      'Set-Cookie': [
+        setCookie(req, 'admin_id', '', 0),
+        setCookie(req, 'skey', '', 0),
+      ],
+    });
+  }
+  if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
+  const { adminId } = await readJson(req);
+  if (!adminId) throw httpError(400, 'Admin ID is required');
+  const verified = approvalManager.verifyAdmin(adminId);
+  if (!verified) {
+    await new Promise(r => setTimeout(r, 600));
+    throw httpError(401, 'Invalid Admin ID. Please check your assigned ID.');
+  }
+  const role = verified.isSuper ? 'superadmin' : 'admin';
+  const cookieVal = verified.isSuper ? adminId : verified.id;
+  const headers = {
+    'Set-Cookie': setCookie(req, verified.isSuper ? 'skey' : 'admin_id', cookieVal),
+  };
+  return send(res, 200, {
+    ok: true,
+    role,
+    name: verified.name,
+    id: verified.id,
+  }, headers);
+}
+
+async function handleApproval(req, res, url, parts) {
+  const m = req.method;
+  const action = parts[0];
+  const ip = getClientIp(req);
+
+  if (action === 'approve') {
+    if (m !== 'POST') throw httpError(405, 'Method not allowed');
+    const { path: filePath, adminId, adminName } = await readJson(req);
+    if (!Array.isArray(filePath)) throw httpError(400, 'Invalid file path');
+    const isSuperSession = canSuperAdmin(req);
+    const result = await approvalManager.approveDoc(storage, filePath, adminId, adminName, isSuperSession, ip);
+    return send(res, 200, result);
+  }
+
+  if (action === 'lookup') {
+    if (m !== 'GET') throw httpError(405, 'Method not allowed');
+    const id = url.searchParams.get('id');
+    const info = await approvalManager.lookupAdmin(id, ip);
+    return send(res, 200, info);
+  }
+
+  if (action === 'status') {
+    if (m !== 'GET') throw httpError(405, 'Method not allowed');
+    const fileParam = url.searchParams.get('file');
+    if (!fileParam) throw httpError(400, 'Missing file param');
+    const filePath = fileParam.split('/').filter(Boolean);
+    const status = approvalManager.getDocStatus(filePath);
+    return send(res, 200, status);
+  }
+
+  throw httpError(404, 'Not found');
+}
+
+async function handleSuperAdmin(req, res, url, parts) {
+  const m = req.method;
+  const action = parts[0];
+
+  if (action === 'login') {
+    if (m !== 'POST') throw httpError(405, 'Method not allowed');
+    const { key } = await readJson(req);
+    if (!approvalManager.verifySuperAdmin(key)) {
+      await new Promise(r => setTimeout(r, 800));
+      throw httpError(401, 'Wrong Super Admin key');
+    }
+    return send(res, 200, { ok: true }, {
+      'Set-Cookie': setCookie(req, 'skey', key),
+    });
+  }
+
+  if (action === 'logout') {
+    return send(res, 200, { ok: true }, {
+      'Set-Cookie': [
+        setCookie(req, 'skey', '', 0),
+        setCookie(req, 'admin_id', '', 0),
+      ],
+    });
+  }
+
+  if (action === 'lookup') {
+    if (m !== 'GET') throw httpError(405, 'Method not allowed');
+    const id = url.searchParams.get('id');
+    const info = approvalManager.lookupAdmin(id);
+    return send(res, 200, info);
+  }
+
+  if (action === 'status') {
+    return send(res, 200, {
+      isSuperAdmin: canSuperAdmin(req),
+      adminsCount: approvalManager.admins.length,
+    });
+  }
+
+  // All subsequent actions require Super Admin authentication
+  if (!canSuperAdmin(req)) {
+    throw httpError(401, 'Super Admin authorization required');
+  }
+
+  if (action === 'admins') {
+    if (m === 'GET') {
+      return send(res, 200, { ok: true, admins: approvalManager.listAdmins() });
+    }
+    if (m === 'POST') {
+      const { id, name } = await readJson(req);
+      const newAdmin = await approvalManager.addAdmin(storage, { id, name });
+      return send(res, 201, { ok: true, admin: newAdmin });
+    }
+    if (m === 'DELETE') {
+      const adminId = parts[1];
+      if (!adminId) throw httpError(400, 'Admin ID is required');
+      const removed = await approvalManager.removeAdmin(storage, adminId);
+      return send(res, 200, { ok: true, removed });
+    }
+  }
+
+  if (action === 'pending') {
+    if (m === 'GET') {
+      const pending = await approvalManager.listPending(storage);
+      return send(res, 200, { ok: true, pending });
+    }
+  }
+
+  if (action === 'approve') {
+    if (m !== 'POST') throw httpError(405, 'Method not allowed');
+    const { path: filePath } = await readJson(req);
+    if (!Array.isArray(filePath)) throw httpError(400, 'Invalid file path');
+    const result = await approvalManager.approveDoc(storage, filePath, 'Super Admin', 'Super Admin', true);
+    return send(res, 200, result);
+  }
+
+  if (action === 'approve-all') {
+    if (m === 'POST') {
+      const results = await approvalManager.approveAll(storage, 'Super Admin', true);
+      return send(res, 200, { ok: true, results });
+    }
+  }
+
+  throw httpError(404, 'Not found');
 }
 
 /* ---------- Folders & files ----------
@@ -102,14 +305,20 @@ async function handleFolders(req, res, parts) {
   if (!(await storage.folderExists(parts))) throw httpError(404, 'Folder not found');
 
   if (m === 'GET') {
+    await approvalManager.checkAndTrashFolder(storage, parts);
     const { folders, files } = await storage.list(parts);
     const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    const filesWithApproval = (parts.length ? files.sort(byName) : []).map(f => {
+      const apprv = approvalManager.getDocStatus([...parts, f.name], f.updated);
+      return { ...f, approval: apprv };
+    });
     return send(res, 200, {
       folders: folders.sort(byName),
-      files: parts.length ? files.sort(byName) : [], // root holds folders only
+      files: filesWithApproval,
     });
   }
   if (m === 'POST') {
+    if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to create folders');
     const { name } = await readJson(req);
     if (!validName(name)) throw httpError(400, 'Invalid folder name');
     const target = [...parts, name];
@@ -120,6 +329,7 @@ async function handleFolders(req, res, parts) {
   }
   if (!parts.length) throw httpError(405, 'Method not allowed');
   if (m === 'PATCH') {
+    if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to rename or move folders');
     const body = await readJson(req);
     const targetParent = Array.isArray(body.destination) ? body.destination : parts.slice(0, -1);
     const targetName = (body.name && typeof body.name === 'string') ? body.name.trim() : parts.at(-1);
@@ -135,7 +345,10 @@ async function handleFolders(req, res, parts) {
     await storage.move(parts, target);
     return send(res, 200, { ok: true, path: target });
   }
-  if (m === 'DELETE') return send(res, 200, { ok: true, trashId: await storage.trash.put(parts) });
+  if (m === 'DELETE') {
+    if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to delete folders');
+    return send(res, 200, { ok: true, trashId: await storage.trash.put(parts) });
+  }
   throw httpError(405, 'Method not allowed');
 }
 
@@ -153,12 +366,18 @@ async function handleFiles(req, res, parts, url) {
     if (length > MAX_UPLOAD) throw httpError(413, `File too large (max ${Math.round(MAX_UPLOAD / 1048576)} MB)`);
     const { used } = await storage.usage();
     if (used + length > STORAGE_LIMIT) throw httpError(507, 'Storage is full. Empty the trash or delete files to free space.');
+    const exists = await storage.fileExists(parts);
+    if (exists && !canAdmin(req)) {
+      throw httpError(403, 'Admin privileges required to overwrite existing files');
+    }
     const size = await storage.writeFile(parts, req, {
       overwrite: url.searchParams.get('overwrite') === '1',
       maxBytes: MAX_UPLOAD,
       length,
     });
     storage.addUsage(size);
+    const uploader = decodeURIComponent(req.headers['x-uploaded-by'] || url.searchParams.get('uploadedBy') || '').trim();
+    await approvalManager.recordUpload(storage, parts, uploader);
     return send(res, 201, { name: file, size, updated: Date.now() });
   }
 
@@ -209,6 +428,7 @@ async function handleFiles(req, res, parts, url) {
   }
 
   if (m === 'PATCH') {
+    if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to rename or move files');
     const body = await readJson(req);
     const targetParent = Array.isArray(body.destination) ? body.destination : parent;
     const targetName = (body.name && typeof body.name === 'string') ? body.name.trim() : file;
@@ -220,17 +440,23 @@ async function handleFiles(req, res, parts, url) {
     if (!(await storage.folderExists(targetParent))) throw httpError(404, 'Destination folder not found');
     if (await storage.exists(target)) throw httpError(409, 'A file or folder with that name already exists');
     await storage.move(parts, target);
+    await approvalManager.recordMove(storage, parts, target);
     return send(res, 200, { ok: true, path: target });
   }
 
-  if (m === 'DELETE') return send(res, 200, { ok: true, trashId: await storage.trash.put(parts) });
+  if (m === 'DELETE') {
+    if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to delete files');
+    const trashId = await storage.trash.put(parts);
+    await approvalManager.recordDelete(storage, parts);
+    return send(res, 200, { ok: true, trashId });
+  }
   throw httpError(405, 'Method not allowed');
 }
 
 async function handleUploadSign(req, res) {
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
   const body = await readJson(req);
-  const { path: parts, overwrite = false, size = 0, mkdirs = false } = body;
+  const { path: parts, overwrite = false, size = 0, mkdirs = false, contentType = '' } = body;
   if (!Array.isArray(parts)) throw httpError(400, 'Invalid path');
   checkPath(parts, 'file');
   if (parts.length < 2) throw httpError(400, 'Files must be inside a folder');
@@ -261,16 +487,26 @@ async function handleUploadSign(req, res) {
   }
 
   const exists = await storage.fileExists(parts);
-  if (exists && !overwrite) {
-    throw httpError(409, 'File already exists');
+  if (exists) {
+    if (!overwrite) throw httpError(409, 'File already exists');
+    if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to overwrite existing files');
   }
 
+  const fileExt = path.extname(file).toLowerCase();
+  const fileContentType = (contentType && typeof contentType === 'string' && contentType.trim())
+    ? contentType.trim()
+    : (MIME[fileExt] || 'application/octet-stream');
+
   if (typeof storage.createSignedUploadUrl === 'function') {
-    const signInfo = await storage.createSignedUploadUrl(parts, { upsert: !!overwrite });
+    const signInfo = await storage.createSignedUploadUrl(parts, {
+      upsert: !!overwrite,
+      contentType: fileContentType,
+    });
     return send(res, 200, {
       direct: true,
       uploadUrl: signInfo.uploadUrl,
       token: signInfo.token,
+      contentType: fileContentType,
       path: parts,
     });
   }
@@ -281,7 +517,7 @@ async function handleUploadSign(req, res) {
 async function handleUploadComplete(req, res) {
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
   const body = await readJson(req);
-  const { path: parts, size = 0 } = body;
+  const { path: parts, size = 0, uploadedBy = '' } = body;
   if (!Array.isArray(parts)) throw httpError(400, 'Invalid path');
   checkPath(parts, 'file');
   if (parts.length < 2) throw httpError(400, 'Files must be inside a folder');
@@ -292,6 +528,7 @@ async function handleUploadComplete(req, res) {
   if (typeof size === 'number' && size > 0) {
     storage.addUsage(size);
   }
+  await approvalManager.recordUpload(storage, parts, uploadedBy);
   return send(res, 200, { ok: true, path: parts, size, updated: Date.now() });
 }
 
@@ -332,10 +569,21 @@ async function handleTrash(req, res, parts) {
   const m = req.method, [id, action] = parts;
   if (!id) {
     if (m === 'GET') return send(res, 200, { days: TRASH_DAYS, items: await storage.trash.list() });
-    if (m === 'DELETE') { await storage.trash.empty(); return send(res, 200, { ok: true }); }
+    if (m === 'DELETE') {
+      if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to empty trash');
+      await storage.trash.empty();
+      return send(res, 200, { ok: true });
+    }
   } else {
-    if (m === 'POST' && action === 'restore') return send(res, 200, { ok: true, path: await storage.trash.restore(id) });
-    if (m === 'DELETE' && !action) { await storage.trash.remove(id); return send(res, 200, { ok: true }); }
+    if (m === 'POST' && action === 'restore') {
+      if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to restore items');
+      return send(res, 200, { ok: true, path: await storage.trash.restore(id) });
+    }
+    if (m === 'DELETE' && !action) {
+      if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to permanently delete items');
+      await storage.trash.remove(id);
+      return send(res, 200, { ok: true });
+    }
   }
   throw httpError(405, 'Method not allowed');
 }
@@ -353,6 +601,7 @@ async function handleTree(req, res) {
 
 async function handleMove(req, res) {
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
+  if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to move items');
   const body = await readJson(req);
   const { type, from, to, name } = body;
   if (type !== 'file' && type !== 'folder') throw httpError(400, 'Invalid type');
@@ -386,11 +635,13 @@ async function handleMove(req, res) {
   if (await storage.exists(target)) throw httpError(409, 'A file or folder with that name already exists in destination');
 
   await storage.move(from, target);
+  await approvalManager.recordMove(storage, from, target);
   return send(res, 200, { ok: true, path: target, name: targetName });
 }
 
 async function handleCopy(req, res) {
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
+  if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to copy items');
   const body = await readJson(req);
   const { type, from, to, name } = body;
   if (type !== 'file' && type !== 'folder') throw httpError(400, 'Invalid type');
@@ -445,14 +696,22 @@ async function handleApi(req, res, url) {
   catch { throw httpError(400, 'Bad path'); }
   const [kind, ...parts] = segs;
 
-  if (kind === 'auth') return handleAuth(req, res, url);
+  if (kind === 'auth') {
+    if (parts[0] === 'admin') return handleAdminAuth(req, res);
+    return handleAuth(req, res);
+  }
   if (kind === 'status') {
+    const adminSession = getAdminSession(req);
     return send(res, 200, {
-      locked: !!ACCESS_KEY,
+      locked: !!getAccessKey(),
       authorized: canView(req),
-      editLocked: !!EDIT_KEY,
-      canEdit: canEdit(req),
       maxUploadMb: Math.round(MAX_UPLOAD / 1048576),
+      isSuperAdmin: canSuperAdmin(req),
+      adminsCount: approvalManager.admins.length,
+      role: adminSession ? adminSession.role : 'user',
+      canEdit: Boolean(adminSession),
+      adminName: adminSession?.name || null,
+      adminId: adminSession?.id || null,
     });
   }
   if (kind === 'keepalive' || kind === 'ping') {
@@ -472,15 +731,14 @@ async function handleApi(req, res, url) {
   }
   if (!canView(req)) throw httpError(401, 'Access key required');
 
-  // View-only mode: anything that changes data (and the trash) needs the edit key.
-  const writes = req.method !== 'GET' || kind === 'trash';
-  if (writes && !canEdit(req)) throw httpError(403, 'This site is view-only. Unlock editing to make changes.');
+  // Approval & Super Admin routes
+  if (kind === 'approval') return handleApproval(req, res, url, parts);
+  if (kind === 'super') return handleSuperAdmin(req, res, url, parts);
 
   if (kind === 'usage') return send(res, 200, { ...(await storage.usage()), limit: STORAGE_LIMIT });
   if (kind === 'cache') {
     if (req.method === 'GET') return send(res, 200, storage.cache.status());
     if (req.method === 'DELETE') {
-      if (!canEdit(req)) throw httpError(403, 'Unlock editing to clear cache');
       await storage.cache.delPattern('*');
       return send(res, 200, { ok: true, message: 'Cache cleared' });
     }
@@ -574,6 +832,11 @@ async function startServer() {
   } catch (e) {
     console.warn(`[Storage] Startup init warning: ${e.message}`);
   }
+  try {
+    await approvalManager.init(storage, process.env);
+  } catch (e) {
+    console.warn(`[Approval] Startup init warning: ${e.message}`);
+  }
   server.listen(PORT, () => {
     console.log(`DevLocker running on http://localhost:${PORT}`);
     console.log(`Storing files in ${storage.name}`);
@@ -584,11 +847,14 @@ async function startServer() {
     if (KEEP_ALIVE_HOURS > 0) {
       console.log(`Keep-Alive: Auto-request active every ${KEEP_ALIVE_HOURS}h (prevents Supabase from pausing)`);
     }
-    if (ACCESS_KEY) console.log('Access key enabled: the site asks for a key to open.');
-    if (EDIT_KEY) console.log('Edit key enabled: view-only until unlocked.');
+    if (getAccessKey()) console.log('Access key enabled: the site asks for a key to open.');
+    console.log(`Document approval system: Active (7-day auto-trash window; Super Admin & ${approvalManager.admins.length} Admins registered)`);
   });
   purgeTrash();
   setInterval(purgeTrash, 6 * 60 * 60 * 1000).unref();
+  setInterval(() => {
+    approvalManager.checkAndTrashExpired(storage).catch(e => console.warn('[Approval] Expiry check warning:', e.message));
+  }, 15 * 60 * 1000).unref();
   if (KEEP_ALIVE_HOURS > 0) {
     keepAlivePing();
     setInterval(keepAlivePing, KEEP_ALIVE_HOURS * 60 * 60 * 1000).unref();

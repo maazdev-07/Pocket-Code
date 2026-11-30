@@ -9,7 +9,7 @@
    - Writes (upload, edit, delete, move…) always go to the network; offline
      they fail with a clear "You're offline" error. */
 
-const VERSION = 'v1';
+const VERSION = 'v6';
 const SHELL = `shell-${VERSION}`;
 const DATA = `data-${VERSION}`;
 const LIBS = `libs-${VERSION}`;
@@ -47,7 +47,7 @@ self.addEventListener('fetch', (e) => {
       // Leave streaming/large downloads to the browser: ZIPs, ?download, and
       // range requests (video/audio seeking).
       if (url.pathname.startsWith('/api/zip/') || url.searchParams.has('download') || req.headers.has('range')) return;
-      if (url.pathname.startsWith('/api/keepalive') || url.pathname.startsWith('/api/cache')) return;
+      if (url.pathname.startsWith('/api/keepalive') || url.pathname.startsWith('/api/cache') || url.pathname.startsWith('/api/status') || url.pathname.startsWith('/api/auth')) return;
       e.respondWith(apiRead(req, url));
       return;
     }

@@ -5,7 +5,8 @@ function httpError(status, message) { return Object.assign(new Error(message), {
 // Names the app uses internally; hidden from listings and not allowed as user names.
 const KEEP = '.keep';
 const TRASH = '.trash';
-const isReserved = (name) => name === KEEP || name === TRASH || name.startsWith('.upload-');
+const META = '.meta';
+const isReserved = (name) => name === KEEP || name === TRASH || name === META || name.startsWith('.upload-');
 
 // Pass-through stream that counts bytes and errors once maxBytes is exceeded.
 function limitStream(maxBytes) {
@@ -26,4 +27,4 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
-module.exports = { httpError, limitStream, streamToBuffer, KEEP, TRASH, isReserved };
+module.exports = { httpError, limitStream, streamToBuffer, KEEP, TRASH, META, isReserved };
