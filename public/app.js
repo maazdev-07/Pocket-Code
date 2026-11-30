@@ -4489,81 +4489,117 @@ const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const FILL_TEMPLATES = {
-  'classic': {
-    id: 'classic',
+  'inline': {
+    id: 'inline',
+    badge: 'Template 1',
     shortName: 'Template 1',
-    name: 'Template 1: Classic Academic',
-    subtitle: 'Times New Roman · 12pt · 1.5 line · Justified',
-    preview: 'Formal University manual style',
-    fontClass: 'font-classic',
-    font: 'Times New Roman',
-    sizeHalfPt: '24', // 12pt
-    lineSpacing: '360', // 1.5 line
-    align: 'both',
-    spaceAfter: '120',
+    title: 'Single Line (Inline)',
+    subtitle: 'Name & USN on one line with separator',
+    preview: 'Rahul Sharma  |  1XX21CS001',
+    font: 'Calibri',
+    fontClass: 'font-modern',
+    align: 'left',
+    lineSpacing: '276',
+    spaceAfter: '140',
     revBase: 12,
     timeBase: 145,
   },
-  'modern': {
-    id: 'modern',
+  'stacked': {
+    id: 'stacked',
+    badge: 'Template 2',
     shortName: 'Template 2',
-    name: 'Template 2: Modern Tech',
-    subtitle: 'Calibri / Aptos · 11pt · 1.15 line · Left align',
-    preview: 'Clean corporate report with accent bar',
-    fontClass: 'font-modern',
-    font: 'Calibri',
-    sizeHalfPt: '22', // 11pt
-    lineSpacing: '276', // 1.15 line
+    title: 'One Below Another',
+    subtitle: 'Name on top line, USN directly underneath',
+    preview: 'Rahul Sharma ↵ USN: 1XX21CS001',
+    font: 'Times New Roman',
+    fontClass: 'font-classic',
     align: 'left',
-    spaceAfter: '160',
-    revBase: 8,
-    timeBase: 95,
+    lineSpacing: '300',
+    spaceAfter: '120',
+    revBase: 9,
+    timeBase: 110,
   },
-  'technical': {
-    id: 'technical',
+  'parens': {
+    id: 'parens',
+    badge: 'Template 3',
     shortName: 'Template 3',
-    name: 'Template 3: Technical Lab',
-    subtitle: 'Arial · 10.5pt · 1.25 line · High-density Tech',
-    preview: 'Engineering & lab specification',
-    fontClass: 'font-tech',
+    title: 'Parentheses: Name(USN)',
+    subtitle: 'Compact student name with USN in brackets',
+    preview: 'Rahul Sharma (1XX21CS001)',
     font: 'Arial',
-    sizeHalfPt: '21', // 10.5pt
-    lineSpacing: '300', // 1.25 line
-    align: 'both',
-    spaceAfter: '100',
+    fontClass: 'font-tech',
+    align: 'left',
+    lineSpacing: '280',
+    spaceAfter: '120',
     revBase: 15,
     timeBase: 175,
   },
-  'editorial': {
-    id: 'editorial',
+  'usn_first': {
+    id: 'usn_first',
+    badge: 'Template 4',
     shortName: 'Template 4',
-    name: 'Template 4: Elegant Editorial',
-    subtitle: 'Georgia · 11.5pt · 1.35 line · Minimalist Serif',
-    preview: 'Understated typography & clean margins',
-    fontClass: 'font-editorial',
+    title: 'USN First, Name Second',
+    subtitle: 'Roll number leading followed by Name',
+    preview: '[1XX21CS001] — Rahul Sharma',
     font: 'Georgia',
-    sizeHalfPt: '23', // 11.5pt
-    lineSpacing: '324', // 1.35 line
-    align: 'both',
+    fontClass: 'font-editorial',
+    align: 'left',
+    lineSpacing: '310',
     spaceAfter: '140',
-    revBase: 6,
-    timeBase: 80,
+    revBase: 7,
+    timeBase: 85,
+  },
+  'split': {
+    id: 'split',
+    badge: 'Template 5',
+    shortName: 'Template 5',
+    title: 'Split Margins (Left & Right)',
+    subtitle: 'Name on left margin, USN right-aligned',
+    preview: 'Rahul Sharma ········ USN: 1XX21CS001',
+    font: 'Calibri',
+    fontClass: 'font-modern',
+    align: 'left',
+    lineSpacing: '280',
+    spaceAfter: '140',
+    revBase: 11,
+    timeBase: 130,
+  },
+  'labeled': {
+    id: 'labeled',
+    badge: 'Template 6',
+    shortName: 'Template 6',
+    title: 'Formal Labeled Block',
+    subtitle: 'Explicit labels for Name and Seat No.',
+    preview: 'Name: Rahul Sharma ↵ USN: 1XX21CS001',
+    font: 'Times New Roman',
+    fontClass: 'font-classic',
+    align: 'left',
+    lineSpacing: '320',
+    spaceAfter: '160',
+    revBase: 18,
+    timeBase: 190,
   },
 };
 
 const canFill = (name) => ext(name) === 'docx' || isTextual(name);
 
 function loadFillPrefs() {
-  const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf', template: 'classic' };
-  try { return { ...defaults, ...JSON.parse(localStorage.getItem(FILL_PREFS_KEY) || '{}') }; }
+  const defaults = { name: '', usn: '', nameKey: '{{NAME}}', usnKey: '{{USN}}', format: 'pdf', template: 'inline' };
+  try {
+    const p = { ...defaults, ...JSON.parse(localStorage.getItem(FILL_PREFS_KEY) || '{}') };
+    const legacy = { 'classic': 'inline', 'modern': 'stacked', 'technical': 'parens', 'editorial': 'usn_first' };
+    if (legacy[p.template]) p.template = legacy[p.template];
+    if (!FILL_TEMPLATES[p.template]) p.template = 'inline';
+    return p;
+  }
   catch { return defaults; }
 }
 function saveFillPrefs(p) {
   try { localStorage.setItem(FILL_PREFS_KEY, JSON.stringify(p)); } catch {}
 }
 
-async function applyTemplateToDocx(zip, templateId = 'classic', studentInfo = {}) {
-  const tpl = FILL_TEMPLATES[templateId] || FILL_TEMPLATES['classic'];
+async function applyTemplateToDocx(zip, templateId = 'inline', studentInfo = {}) {
+  const tpl = FILL_TEMPLATES[templateId] || FILL_TEMPLATES['inline'];
 
   // 1. Update word/styles.xml default fonts
   if (zip.file('word/styles.xml')) {
@@ -4726,24 +4762,180 @@ async function countPlaceholders(name, data, keys) {
   return counts;
 }
 
-async function fillDocx(buf, pairs, templateId = 'classic', studentInfo = {}) {
+function replaceSpanInTextNodes(nodes, start, end, repl) {
+  let pos = 0, placed = false;
+  for (const t of nodes) {
+    const s = t.textContent, a = pos, b = pos + s.length;
+    pos = b;
+    if (b <= start || a >= end) continue;
+    const lo = Math.max(start, a) - a;
+    const hi = Math.min(end, b) - a;
+    t.textContent = s.slice(0, lo) + (placed ? '' : repl) + s.slice(hi);
+    t.setAttributeNS(XML_NS, 'xml:space', 'preserve');
+    placed = true;
+  }
+}
+
+function replaceSpanWithBreak(doc, para, nodes, start, end, line1, line2) {
+  let pos = 0, placed = false;
+  let targetRun = null;
+  for (const t of nodes) {
+    const s = t.textContent, a = pos, b = pos + s.length;
+    pos = b;
+    if (b <= start || a >= end) continue;
+    const lo = Math.max(start, a) - a;
+    const hi = Math.min(end, b) - a;
+    if (!placed) {
+      t.textContent = s.slice(0, lo) + line1;
+      t.setAttributeNS(XML_NS, 'xml:space', 'preserve');
+      placed = true;
+      let p = t.parentNode;
+      while (p && p.parentNode !== para) p = p.parentNode;
+      targetRun = p;
+    } else {
+      t.textContent = s.slice(hi);
+      t.setAttributeNS(XML_NS, 'xml:space', 'preserve');
+    }
+  }
+
+  if (targetRun) {
+    const newRun = doc.createElementNS(W_NS, 'w:r');
+    const br = doc.createElementNS(W_NS, 'w:br');
+    newRun.appendChild(br);
+    const newT = doc.createElementNS(W_NS, 'w:t');
+    newT.setAttributeNS(XML_NS, 'xml:space', 'preserve');
+    newT.textContent = line2;
+    newRun.appendChild(newT);
+    para.insertBefore(newRun, targetRun.nextSibling);
+  }
+}
+
+function cleanupEmptyPara(para, nodes) {
+  const txt = nodes.map(t => t.textContent).join('').trim();
+  if (!txt || /^(usn|roll\s*no\.?|id)\s*[:\-—]?\s*$/i.test(txt)) {
+    para.parentNode?.removeChild(para);
+  }
+}
+
+function replaceStudentInfoInDocx(doc, nameKey, usnKey, name, usn, templateId, isPreview) {
+  let count = 0;
+  const wrap = (val) => (isPreview && val ? `${MARK_OPEN}${val}${MARK_CLOSE}` : val);
+
+  const getFormatted = (hasNameLabel = false) => {
+    let line1 = '', line2 = null;
+    if (templateId === 'inline') {
+      line1 = (name && usn) ? `${wrap(name)}  |  ${wrap('USN: ' + usn)}` : (wrap(name) || wrap(usn));
+    } else if (templateId === 'stacked') {
+      line1 = wrap(name);
+      line2 = wrap(usn ? 'USN: ' + usn : '');
+    } else if (templateId === 'parens') {
+      line1 = (name && usn) ? wrap(`${name} (${usn})`) : (wrap(name) || wrap(usn));
+    } else if (templateId === 'usn_first') {
+      line1 = (name && usn) ? wrap(`[${usn}] — ${name}`) : (wrap(usn) || wrap(name));
+    } else if (templateId === 'split') {
+      line1 = (name && usn) ? `${wrap(name)}                                  ${wrap('USN: ' + usn)}` : (wrap(name) || wrap(usn));
+    } else if (templateId === 'labeled') {
+      line1 = hasNameLabel ? wrap(name) : wrap(name ? 'Name: ' + name : '');
+      line2 = wrap(usn ? 'USN:  ' + usn : '');
+    } else {
+      line1 = (name && usn) ? `${wrap(name)}  |  ${wrap('USN: ' + usn)}` : (wrap(name) || wrap(usn));
+    }
+    return { line1, line2 };
+  };
+
+  const paras = [...doc.getElementsByTagNameNS(W_NS, 'p')];
+
+  for (let i = 0; i < paras.length; i++) {
+    const para = paras[i];
+    const ts = ownTextNodes(para);
+    if (!ts.length) continue;
+    const full = ts.map(t => t.textContent).join('');
+
+    // Case 1: Both in same paragraph
+    if (nameKey && usnKey && full.includes(nameKey) && full.includes(usnKey)) {
+      const nIdx = full.indexOf(nameKey);
+      const uIdx = full.indexOf(usnKey);
+      const start = Math.min(nIdx, uIdx);
+      const end = Math.max(nIdx + nameKey.length, uIdx + usnKey.length);
+      const pre = full.slice(0, start);
+      const hasNameLabel = /name\s*[:\-—]?\s*$/i.test(pre);
+      const { line1, line2 } = getFormatted(hasNameLabel);
+
+      if (line2 === null || !line2) {
+        replaceSpanInTextNodes(ts, start, end, line1);
+      } else {
+        replaceSpanWithBreak(doc, para, ts, start, end, line1, line2);
+      }
+      count += 2;
+      continue;
+    }
+
+    // Case 2: Adjacent paragraphs
+    if (nameKey && usnKey && full.includes(nameKey) && i + 1 < paras.length) {
+      const nextPara = paras[i + 1];
+      const nextTs = ownTextNodes(nextPara);
+      const nextFull = nextTs.map(t => t.textContent).join('');
+      if (nextFull.includes(usnKey)) {
+        const pre = full.slice(0, full.indexOf(nameKey));
+        const hasNameLabel = /name\s*[:\-—]?\s*$/i.test(pre);
+        const { line1, line2 } = getFormatted(hasNameLabel);
+        if (line2 === null || !line2) {
+          replaceInTextNodes(ts, nameKey, line1);
+          replaceInTextNodes(nextTs, usnKey, '');
+          cleanupEmptyPara(nextPara, nextTs);
+        } else {
+          replaceInTextNodes(ts, nameKey, line1);
+          replaceInTextNodes(nextTs, usnKey, line2);
+        }
+        count += 2;
+        i++;
+        continue;
+      }
+    }
+
+    // Standalone occurrences
+    if (nameKey && full.includes(nameKey)) {
+      count += replaceInTextNodes(ts, nameKey, wrap(name));
+    }
+    if (usnKey && full.includes(usnKey)) {
+      count += replaceInTextNodes(ts, usnKey, wrap(usn));
+    }
+  }
+
+  return count;
+}
+
+async function fillDocx(buf, pairs, templateId = 'inline', studentInfo = {}) {
   await need('docx');
   const zip = await JSZip.loadAsync(buf);
   const parts = Object.keys(zip.files).filter(p => DOCX_TEXT_PARTS.test(p));
   let count = 0;
+  const isPreview = pairs.some(([_, v]) => v && v.includes(MARK_OPEN));
+  const rawName = studentInfo.name || '';
+  const rawUsn = studentInfo.usn || '';
+  const nameKey = studentInfo.nameKey || '{{NAME}}';
+  const usnKey = studentInfo.usnKey || '{{USN}}';
+
   for (const p of parts) {
     const xml = await zip.file(p).async('string');
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     if (doc.getElementsByTagName('parsererror').length) continue;
-    let here = 0;
-    for (const para of doc.getElementsByTagNameNS(W_NS, 'p')) {
-      const ts = ownTextNodes(para);
-      if (!ts.length) continue;
-      for (const [find, repl] of pairs) here += replaceInTextNodes(ts, find, repl);
-    }
+
+    const here = replaceStudentInfoInDocx(doc, nameKey, usnKey, rawName, rawUsn, templateId, isPreview);
     if (here) {
       zip.file(p, new XMLSerializer().serializeToString(doc));
       count += here;
+    } else {
+      let fallbackHere = 0;
+      for (const para of doc.getElementsByTagNameNS(W_NS, 'p')) {
+        const ts = ownTextNodes(para);
+        if (!ts.length) continue;
+        for (const [find, repl] of pairs) fallbackHere += replaceInTextNodes(ts, find, repl);
+      }
+      if (fallbackHere) {
+        zip.file(p, new XMLSerializer().serializeToString(doc));
+        count += fallbackHere;
+      }
     }
   }
 
@@ -4754,29 +4946,98 @@ async function fillDocx(buf, pairs, templateId = 'classic', studentInfo = {}) {
   return { blob, count };
 }
 
-function fillText(text, pairs, templateId = 'classic', studentInfo = {}) {
+function fillText(text, pairs, templateId = 'inline', studentInfo = {}) {
   let count = 0;
+  const isPreview = pairs.some(([_, v]) => v && v.includes(MARK_OPEN));
+  const wrap = (val) => (isPreview && val ? `${MARK_OPEN}${val}${MARK_CLOSE}` : val);
+  const rawName = studentInfo.name || '';
+  const rawUsn = studentInfo.usn || '';
+  const nameKey = studentInfo.nameKey || '{{NAME}}';
+  const usnKey = studentInfo.usnKey || '{{USN}}';
+
+  const getFormattedText = (hasNameLabel = false) => {
+    let line1 = '', line2 = null;
+    if (templateId === 'inline') {
+      line1 = (rawName && rawUsn) ? `${wrap(rawName)}  |  ${wrap('USN: ' + rawUsn)}` : (wrap(rawName) || wrap(rawUsn));
+    } else if (templateId === 'stacked') {
+      line1 = wrap(rawName);
+      line2 = wrap(rawUsn ? 'USN: ' + rawUsn : '');
+    } else if (templateId === 'parens') {
+      line1 = (rawName && rawUsn) ? wrap(`${rawName} (${rawUsn})`) : (wrap(rawName) || wrap(rawUsn));
+    } else if (templateId === 'usn_first') {
+      line1 = (rawName && rawUsn) ? wrap(`[${rawUsn}] — ${rawName}`) : (wrap(rawUsn) || wrap(rawName));
+    } else if (templateId === 'split') {
+      line1 = (rawName && rawUsn) ? `${wrap(rawName)}                                  ${wrap('USN: ' + rawUsn)}` : (wrap(rawName) || wrap(rawUsn));
+    } else if (templateId === 'labeled') {
+      line1 = hasNameLabel ? wrap(rawName) : wrap(rawName ? 'Name: ' + rawName : '');
+      line2 = wrap(rawUsn ? 'USN:  ' + rawUsn : '');
+    } else {
+      line1 = (rawName && rawUsn) ? `${wrap(rawName)}  |  ${wrap('USN: ' + rawUsn)}` : (wrap(rawName) || wrap(rawUsn));
+    }
+    return { line1, line2 };
+  };
+
+  if (nameKey && usnKey && text.includes(nameKey) && text.includes(usnKey)) {
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.includes(nameKey) && line.includes(usnKey)) {
+        const nIdx = line.indexOf(nameKey);
+        const uIdx = line.indexOf(usnKey);
+        const start = Math.min(nIdx, uIdx);
+        const end = Math.max(nIdx + nameKey.length, uIdx + usnKey.length);
+        const pre = line.slice(0, start);
+        const hasNameLabel = /name\s*[:\-—]?\s*$/i.test(pre);
+        const { line1, line2 } = getFormattedText(hasNameLabel);
+        const replacement = line2 ? `${line1}\n// ${line2}` : line1;
+        lines[i] = line.slice(0, start) + replacement + line.slice(end);
+        count += 2;
+        break;
+      } else if (line.includes(nameKey) && i + 1 < lines.length && lines[i + 1].includes(usnKey)) {
+        const pre = line.slice(0, line.indexOf(nameKey));
+        const hasNameLabel = /name\s*[:\-—]?\s*$/i.test(pre);
+        const { line1, line2 } = getFormattedText(hasNameLabel);
+        if (!line2) {
+          lines[i] = lines[i].replace(nameKey, line1);
+          lines.splice(i + 1, 1);
+        } else {
+          lines[i] = lines[i].replace(nameKey, line1);
+          lines[i + 1] = lines[i + 1].replace(usnKey, line2);
+        }
+        count += 2;
+        break;
+      }
+    }
+    text = lines.join('\n');
+  }
+
+  // Any remaining placeholders
   for (const [find, repl] of pairs) {
     if (!find) continue;
     const pieces = text.split(find);
-    count += pieces.length - 1;
-    text = pieces.join(repl);
+    if (pieces.length > 1) {
+      count += pieces.length - 1;
+      text = pieces.join(repl);
+    }
   }
 
-  const name = studentInfo.name || '';
-  const usn = studentInfo.usn || '';
-  if (name || usn) {
+  // Prepend header comment if no placeholders were in the file
+  if (!count && (rawName || rawUsn)) {
     let header = '';
-    if (templateId === 'classic') {
-      header = `/* ========================================================\n * Academic Laboratory Manual\n * Student Name: ${name}\n * USN:          ${usn}\n * Submission:   Academic Year 2026\n * ======================================================== */\n\n`;
-    } else if (templateId === 'modern') {
-      header = `// --------------------------------------------------------\n// Author: ${name} | USN: ${usn}\n// Date: ${new Date().toLocaleDateString()}\n// --------------------------------------------------------\n\n`;
-    } else if (templateId === 'technical') {
-      header = `/**\n * @file Implementation\n * @author ${name} (${usn})\n * @status Verified\n */\n\n`;
-    } else if (templateId === 'editorial') {
-      header = `# Submitted by: ${name} (${usn})\n\n`;
+    if (templateId === 'inline') {
+      header = `/* ========================================================\n * Student: ${rawName}  |  USN: ${rawUsn}\n * Academic Year 2026\n * ======================================================== */\n\n`;
+    } else if (templateId === 'stacked') {
+      header = `/* ========================================================\n * Name: ${rawName}\n * USN:  ${rawUsn}\n * Date: ${new Date().toLocaleDateString()}\n * ======================================================== */\n\n`;
+    } else if (templateId === 'parens') {
+      header = `/**\n * @file Implementation\n * @author ${rawName} (${rawUsn})\n * @status Verified\n */\n\n`;
+    } else if (templateId === 'usn_first') {
+      header = `// ========================================================\n// [${rawUsn}] — ${rawName}\n// ========================================================\n\n`;
+    } else if (templateId === 'split') {
+      header = `/* ${rawName}                                  USN: ${rawUsn} */\n\n`;
+    } else if (templateId === 'labeled') {
+      header = `/* ========================================================\n * STUDENT NAME : ${rawName}\n * UNIVERSITY NO: ${rawUsn}\n * ======================================================== */\n\n`;
     }
-    if (header && !text.includes(name)) {
+    if (header && !text.includes(rawName)) {
       text = header + text;
     }
   }
@@ -5230,49 +5491,21 @@ function openFillDialog(preselect = null) {
         </div>
         <div class="field">
           <label style="font-weight:600;font-size:12.5px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
-            <span>Select Output Template</span>
-            <span style="font-size:11px;font-weight:400;color:var(--muted)">Different template per member</span>
+            <span>Select Output Layout (Position)</span>
+            <span style="font-size:11px;font-weight:400;color:var(--muted)">Different layout per member</span>
           </label>
           <div class="template-picker-grid">
-            <label class="tpl-card ${prefs.template === 'classic' ? 'selected' : ''}">
-              <input type="radio" name="fillTpl" value="classic" ${prefs.template === 'classic' ? 'checked' : ''} hidden>
-              <div class="tpl-card-top">
-                <span class="tpl-badge">Template 1</span>
-              </div>
-              <div class="tpl-title">Classic Academic</div>
-              <div class="tpl-meta">Times New Roman · 12pt · 1.5 line · Justified</div>
-              <div class="tpl-preview-tag font-classic">Formal University manual style</div>
-            </label>
-
-            <label class="tpl-card ${prefs.template === 'modern' ? 'selected' : ''}">
-              <input type="radio" name="fillTpl" value="modern" ${prefs.template === 'modern' ? 'checked' : ''} hidden>
-              <div class="tpl-card-top">
-                <span class="tpl-badge">Template 2</span>
-              </div>
-              <div class="tpl-title">Modern Tech</div>
-              <div class="tpl-meta">Calibri · 11pt · 1.15 line · Left align</div>
-              <div class="tpl-preview-tag font-modern">Clean corporate report with accent bar</div>
-            </label>
-
-            <label class="tpl-card ${prefs.template === 'technical' ? 'selected' : ''}">
-              <input type="radio" name="fillTpl" value="technical" ${prefs.template === 'technical' ? 'checked' : ''} hidden>
-              <div class="tpl-card-top">
-                <span class="tpl-badge">Template 3</span>
-              </div>
-              <div class="tpl-title">Technical Lab</div>
-              <div class="tpl-meta">Arial · 10.5pt · 1.25 line · High-density</div>
-              <div class="tpl-preview-tag font-tech">Engineering &amp; lab specification</div>
-            </label>
-
-            <label class="tpl-card ${prefs.template === 'editorial' ? 'selected' : ''}">
-              <input type="radio" name="fillTpl" value="editorial" ${prefs.template === 'editorial' ? 'checked' : ''} hidden>
-              <div class="tpl-card-top">
-                <span class="tpl-badge">Template 4</span>
-              </div>
-              <div class="tpl-title">Elegant Editorial</div>
-              <div class="tpl-meta">Georgia · 11.5pt · 1.35 line · Serif</div>
-              <div class="tpl-preview-tag font-editorial">Understated typography &amp; clean margins</div>
-            </label>
+            ${Object.values(FILL_TEMPLATES).map(tpl => `
+              <label class="tpl-card ${prefs.template === tpl.id ? 'selected' : ''}">
+                <input type="radio" name="fillTpl" value="${tpl.id}" ${prefs.template === tpl.id ? 'checked' : ''} hidden>
+                <div class="tpl-card-top">
+                  <span class="tpl-badge">${tpl.badge}</span>
+                </div>
+                <div class="tpl-title">${esc(tpl.title)}</div>
+                <div class="tpl-meta">${esc(tpl.subtitle)}</div>
+                <div class="tpl-preview-tag font-mono">${esc(tpl.preview)}</div>
+              </label>
+            `).join('')}
           </div>
         </div>
         <details class="fill-keys">
@@ -5398,7 +5631,7 @@ function openFillDialog(preselect = null) {
   // Reads the form; returns null (and focuses Name) when nothing to fill.
   const collect = () => {
     const format = $('input[name="fillFmt"]:checked', m.el)?.value || 'pdf';
-    const template = $('input[name="fillTpl"]:checked', m.el)?.value || 'classic';
+    const template = $('input[name="fillTpl"]:checked', m.el)?.value || 'inline';
     const p = { name: val('name').trim(), usn: val('usn').trim(), nameKey: val('nameKey'), usnKey: val('usnKey'), format, template };
     if (!p.name && !p.usn) { $('[data-f="name"]', m.el).focus(); return null; }
     saveFillPrefs(p);
@@ -5408,7 +5641,7 @@ function openFillDialog(preselect = null) {
     return { p, pairs, selected: boxes.filter(b => b.checked).map(b => b.dataset.file) };
   };
 
-  const fillAll = async (selected, pairs, template = 'classic', studentInfo = {}) => {
+  const fillAll = async (selected, pairs, template = 'inline', studentInfo = {}) => {
     const out = [];
     const tplLabel = FILL_TEMPLATES[template]?.shortName || 'Template';
     for (const [i, name] of selected.entries()) {
@@ -5427,7 +5660,7 @@ function openFillDialog(preselect = null) {
 
   // `fromPreview` (optional) holds what the preview showed, including edits.
   const download = async ({ p, pairs, selected }, fromPreview = null) => {
-    let out = await fillAll(selected, pairs, p.template, { name: p.name, usn: p.usn });
+    let out = await fillAll(selected, pairs, p.template, { name: p.name, usn: p.usn, nameKey: p.nameKey, usnKey: p.usnKey });
     let unapplied = 0;
     const missed = out.filter(o => !o.count && !fromPreview?.find(v => v.name === o.name)?.edited).map(o => o.name);
     if (fromPreview) {
@@ -5486,7 +5719,7 @@ function openFillDialog(preselect = null) {
       // Wrap each replacement in private-use sentinels so the preview can
       // highlight exactly what changed (and nothing that was already there).
       const marked = job.pairs.map(([f, r]) => [f, `${MARK_OPEN}${r}${MARK_CLOSE}`]);
-      const out = await fillAll(job.selected, marked, job.p.template, { name: job.p.name, usn: job.p.usn });
+      const out = await fillAll(job.selected, marked, job.p.template, { name: job.p.name, usn: job.p.usn, nameKey: job.p.nameKey, usnKey: job.p.usnKey });
       busy(false);
       openFillPreview(out, (items) => download(job, items).catch(err => { toastError(err.message); busy(false); }));
     } catch (err) { toastError(err.message); busy(false); }
