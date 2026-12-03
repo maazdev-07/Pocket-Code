@@ -27,4 +27,12 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
-module.exports = { httpError, limitStream, streamToBuffer, KEEP, TRASH, META, isReserved };
+// RFC 5987 percent-encoding for Content-Disposition filename* values.
+function encodeRFC5987(str) {
+  return encodeURIComponent(String(str)).replace(
+    /['()*!]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+module.exports = { httpError, limitStream, streamToBuffer, encodeRFC5987, KEEP, TRASH, META, isReserved };

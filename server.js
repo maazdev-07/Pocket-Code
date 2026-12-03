@@ -5,10 +5,11 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const { httpError, isReserved, streamToBuffer } = require('./storage/util');
+const { httpError, isReserved, streamToBuffer, encodeRFC5987 } = require('./storage/util');
 const { createStorage, TRASH_DAYS } = require('./storage');
 const { createZip } = require('./storage/zip');
-const { approvalManager, APPROVAL_WINDOW_MS, getLiveEnv } = require('./storage/approval');
+const { approvalManager, RateLimiter, APPROVAL_WINDOW_MS, getLiveEnv } = require('./storage/approval');
+const authRateLimiter = new RateLimiter();
 
 // Load .env if present (Node 20.12+).
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
@@ -66,9 +67,19 @@ function checkPath(parts, what) {
   }
 }
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'no-referrer',
+};
+
 function send(res, status, body, headers = {}) {
   const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
-  res.writeHead(status, { 'Content-Type': isJson ? 'application/json' : 'text/plain; charset=utf-8', ...headers });
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': isJson ? 'application/json' : 'text/plain; charset=utf-8',
+    ...headers,
+  });
   res.end(isJson ? JSON.stringify(body) : body);
 }
 
@@ -98,21 +109,28 @@ function setCookie(req, name, value, maxAge) {
 async function handleAuth(req, res) {
   if (req.method === 'DELETE') return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, 'key', '', 0) });
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
+  const ip = getClientIp(req);
+  authRateLimiter.check(ip);
   const { key } = await readJson(req);
   const expected = getAccessKey();
   if (!expected) return send(res, 200, { ok: true });
   if (!keyMatches(key, expected)) {
-    await new Promise(r => setTimeout(r, 400)); // slow down guessing
+    await authRateLimiter.recordFailure(ip);
     throw httpError(401, 'Wrong key');
   }
+  authRateLimiter.recordSuccess(ip);
   return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, 'key', key, 60 * 60 * 24 * 365) });
 }
 
 function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
-    const first = forwarded.split(',')[0].trim();
-    if (first) return first;
+  const trustProxy = process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true'
+    || Boolean(process.env.NETLIFY || process.env.RENDER || process.env.VERCEL);
+  if (trustProxy) {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (forwarded) {
+      const first = forwarded.split(',')[0].trim();
+      if (first) return first;
+    }
   }
   return req.socket?.remoteAddress || '127.0.0.1';
 }
@@ -152,13 +170,17 @@ async function handleAdminAuth(req, res) {
     });
   }
   if (req.method !== 'POST') throw httpError(405, 'Method not allowed');
+  const ip = getClientIp(req);
+  authRateLimiter.check(ip);
   const { adminId } = await readJson(req);
   if (!adminId) throw httpError(400, 'Admin ID is required');
   const verified = approvalManager.verifyAdmin(adminId);
   if (!verified) {
-    await new Promise(r => setTimeout(r, 600));
-    throw httpError(401, 'Invalid Admin ID. Please check your assigned ID.');
+    const failInfo = await authRateLimiter.recordFailure(ip);
+    const attemptsMsg = failInfo?.attemptsLeft !== undefined ? ` (${failInfo.attemptsLeft} attempt${failInfo.attemptsLeft === 1 ? '' : 's'} remaining)` : '';
+    throw httpError(401, `Invalid Admin ID. Please check your assigned ID.${attemptsMsg}`);
   }
+  authRateLimiter.recordSuccess(ip);
   const role = verified.isSuper ? 'superadmin' : 'admin';
   const cookieVal = verified.isSuper ? adminId : verified.id;
   const headers = {
@@ -181,8 +203,11 @@ async function handleApproval(req, res, url, parts) {
     if (m !== 'POST') throw httpError(405, 'Method not allowed');
     const { path: filePath, adminId, adminName } = await readJson(req);
     if (!Array.isArray(filePath)) throw httpError(400, 'Invalid file path');
-    const isSuperSession = canSuperAdmin(req);
-    const result = await approvalManager.approveDoc(storage, filePath, adminId, adminName, isSuperSession, ip);
+    const session = getAdminSession(req);
+    const effectiveId = (adminId && String(adminId).trim()) || session?.id;
+    const effectiveName = adminName || session?.name;
+    const isSuperSession = Boolean(session?.isSuper);
+    const result = await approvalManager.approveDoc(storage, filePath, effectiveId, effectiveName, isSuperSession, ip);
     return send(res, 200, result);
   }
 
@@ -211,11 +236,14 @@ async function handleSuperAdmin(req, res, url, parts) {
 
   if (action === 'login') {
     if (m !== 'POST') throw httpError(405, 'Method not allowed');
+    const ip = getClientIp(req);
+    authRateLimiter.check(ip);
     const { key } = await readJson(req);
     if (!approvalManager.verifySuperAdmin(key)) {
-      await new Promise(r => setTimeout(r, 800));
+      await authRateLimiter.recordFailure(ip);
       throw httpError(401, 'Wrong Super Admin key');
     }
+    authRateLimiter.recordSuccess(ip);
     return send(res, 200, { ok: true }, {
       'Set-Cookie': setCookie(req, 'skey', key),
     });
@@ -418,7 +446,7 @@ async function handleFiles(req, res, parts, url) {
     const disp = download ? 'attachment' : 'inline';
     const headers = {
       'Content-Type': type,
-      'Content-Disposition': `${disp}; filename*=UTF-8''${encodeURIComponent(file)}`,
+      'Content-Disposition': `${disp}; filename*=UTF-8''${encodeRFC5987(file)}`,
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-cache',
     };
@@ -481,12 +509,16 @@ async function handleUploadSign(req, res) {
 
   if (await storage.folderExists(parts)) throw httpError(409, 'A folder with that name already exists');
 
-  if (size > MAX_UPLOAD) {
+  const fileSize = Number(size);
+  if (!Number.isFinite(fileSize) || fileSize < 0) {
+    throw httpError(400, 'Invalid file size');
+  }
+  if (fileSize > MAX_UPLOAD) {
     throw httpError(413, `File too large (max ${Math.round(MAX_UPLOAD / 1048576)} MB)`);
   }
 
   const { used } = await storage.usage();
-  if (used + size > STORAGE_LIMIT) {
+  if (used + fileSize > STORAGE_LIMIT) {
     throw httpError(507, 'Storage is full. Empty the trash or delete files to free space.');
   }
 
@@ -526,11 +558,15 @@ async function handleUploadComplete(req, res) {
   checkPath(parts, 'file');
   if (parts.length < 2) throw httpError(400, 'Files must be inside a folder');
 
+  const fileSize = Number(size);
+  if (!Number.isFinite(fileSize) || fileSize < 0 || fileSize > MAX_UPLOAD) {
+    throw httpError(400, 'Invalid file size');
+  }
   if (typeof storage.invalidatePath === 'function') {
     await storage.invalidatePath(parts, false);
   }
-  if (typeof size === 'number' && size > 0) {
-    storage.addUsage(size);
+  if (fileSize > 0) {
+    storage.addUsage(fileSize);
   }
   const adminSession = getAdminSession(req) || (body.adminId ? approvalManager.verifyAdmin(body.adminId) : null);
   const uploader = (adminSession ? (adminSession.name || adminSession.id) : (uploadedBy || 'Anonymous'));
@@ -555,7 +591,7 @@ async function handleZip(req, res, parts) {
   const name = parts.at(-1);
   res.writeHead(200, {
     'Content-Type': 'application/zip',
-    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${name}.zip`)}`,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeRFC5987(`${name}.zip`)}`,
     'Cache-Control': 'no-cache',
   });
   const zip = createZip(res);
@@ -748,6 +784,7 @@ async function handleApi(req, res, url) {
   if (kind === 'cache') {
     if (req.method === 'GET') return send(res, 200, storage.cache.status());
     if (req.method === 'DELETE') {
+      if (!canAdmin(req)) throw httpError(403, 'Admin privileges required to clear cache');
       await storage.cache.delPattern('*');
       return send(res, 200, { ok: true, message: 'Cache cleared' });
     }
@@ -793,7 +830,7 @@ async function serveStatic(req, res, pathname) {
   try { file = await loadStatic(fp); }
   catch { file = await loadStatic(path.join(PUBLIC_DIR, 'index.html')); } // SPA fallback
 
-  const headers = { 'Content-Type': file.type, ETag: file.etag, 'Cache-Control': 'no-cache', Vary: 'Accept-Encoding' };
+  const headers = { ...SECURITY_HEADERS, 'Content-Type': file.type, ETag: file.etag, 'Cache-Control': 'no-cache', Vary: 'Accept-Encoding' };
   if (req.headers['if-none-match'] === file.etag) { res.writeHead(304, headers); return res.end(); }
   const accept = req.headers['accept-encoding'] || '';
   let body = file.raw;
@@ -813,7 +850,7 @@ async function requestHandler(req, res) {
     if (req.method !== 'GET') throw httpError(405, 'Method not allowed');
     return await serveStatic(req, res, url.pathname);
   } catch (err) {
-    if (!res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'Server error' });
+    if (!res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'Server error' }, err.headers || {});
     else res.destroy();
     if (!err.status) console.error(err);
   }

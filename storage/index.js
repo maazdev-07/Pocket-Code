@@ -139,7 +139,7 @@ function createStorage(env, rootDir) {
   if (typeof backend.createSignedDownloadUrl === 'function') {
     s.createSignedDownloadUrl = async (parts, opts = {}) => {
       const dlKey = opts.download ? (typeof opts.download === 'string' ? opts.download : '1') : '0';
-      const key = `signed:${toKey(parts)}:${dlKey}`;
+      const key = `signed:v2:${toKey(parts)}:${dlKey}`;
       const hit = await cache.getJson(key);
       if (hit) return hit;
 

@@ -319,6 +319,25 @@ function confirmDialog({ title, message, confirm = 'Delete', cancel = 'Cancel', 
 
 /* ---------- Document Approval & Super Admin Portal ---------- */
 async function promptApprove(name) {
+  if (perms.canEdit) {
+    try {
+      const res = await api('/approval/approve', {
+        method: 'POST',
+        body: JSON.stringify({
+          path: [...state.path, name],
+          adminId: perms.adminId || undefined,
+          adminName: perms.adminName || undefined,
+        }),
+      });
+      const approverName = res.approval?.adminName || perms.adminName || perms.adminId || 'Admin';
+      toast(`Document approved by ${approverName}!`);
+      changed();
+    } catch (err) {
+      toastError(err.message || 'Failed to approve document');
+    }
+    return;
+  }
+
   try { localStorage.removeItem('devlocker_admin_id'); } catch {}
   const file = state.data?.files?.find(f => f.name === name);
   const uploader = file?.approval?.uploadedBy || '';
@@ -1369,6 +1388,11 @@ document.addEventListener('contextmenu', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeContextMenu();
+    if (document.activeElement === searchInput && searchInput.value) {
+      searchInput.value = '';
+      searchInput.blur();
+      render();
+    }
     return;
   }
   const isCmdOrCtrl = e.ctrlKey || e.metaKey;
@@ -1396,6 +1420,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (e.key === '/' && !isCmdOrCtrl && !e.altKey) {
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+    return;
+  }
+
   if (isCmdOrCtrl && e.key.toLowerCase() === 'c' && selectedItem) {
     e.preventDefault();
     copyItem(selectedItem.type, selectedItem.name);
@@ -1419,6 +1450,34 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/* ---------- Theme Toggle ---------- */
+const themeToggleBtn = $('#themeToggleBtn');
+const SUN_SVG = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const MOON_SVG = '<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>';
+
+function effectiveTheme() {
+  const saved = localStorage.getItem('devlocker_theme');
+  if (saved === 'dark' || saved === 'light') return saved;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function applyTheme(theme) {
+  if (theme === 'dark' || theme === 'light') {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('devlocker_theme', theme);
+  }
+  const active = effectiveTheme();
+  if (themeToggleBtn) {
+    themeToggleBtn.innerHTML = active === 'dark' ? SUN_SVG : MOON_SVG;
+    themeToggleBtn.title = active === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+  }
+}
+
+applyTheme(localStorage.getItem('devlocker_theme'));
+themeToggleBtn?.addEventListener('click', () => {
+  applyTheme(effectiveTheme() === 'dark' ? 'light' : 'dark');
+});
+
 /* ---------- Render ---------- */
 function render() {
   if (state.view === 'trash') return renderTrash();
@@ -1426,11 +1485,26 @@ function render() {
   const isRoot = path.length === 0;
   const edit = perms.canEdit;
   const q = searchInput.value.trim().toLowerCase();
+  const sortBy = state.sortBy || localStorage.getItem('devlocker_sort') || 'name';
+  const statusFilter = state.statusFilter || 'all';
   const match = (i) => !q || i.name.toLowerCase().includes(q);
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-  const folders = data ? data.folders.filter(match).sort(byName) : [];
-  const files = data ? data.files.filter(match).sort(byName) : [];
+  const sortFolders = (a, b) => sortBy === 'date' ? (b.updated || 0) - (a.updated || 0) || byName(a, b) : byName(a, b);
+  const sortFiles = (a, b) => {
+    if (sortBy === 'date') return (b.updated || 0) - (a.updated || 0) || byName(a, b);
+    if (sortBy === 'size') return (b.size || 0) - (a.size || 0) || byName(a, b);
+    return byName(a, b);
+  };
+  const matchStatus = (f) => {
+    if (statusFilter === 'all') return true;
+    const isPending = f.approval?.status === 'pending';
+    return statusFilter === 'pending' ? isPending : !isPending;
+  };
+  const folders = data ? data.folders.filter(match).sort(sortFolders) : [];
+  const files = data ? data.files.filter(f => match(f) && matchStatus(f)).sort(sortFiles) : [];
   const total = data ? data.folders.length + data.files.length : 0;
+  const pendingCount = data ? data.files.filter(f => f.approval?.status === 'pending').length : 0;
+  const approvedCount = data ? data.files.length - pendingCount : 0;
 
   document.title = isRoot ? 'DevLocker' : `${path.at(-1)} · DevLocker`;
 
@@ -1501,7 +1575,25 @@ function render() {
       </div>`;
   else {
     const showLabels = !isRoot && data.folders.length > 0 && data.files.length > 0;
+    const controlsBar = `
+      <div class="view-controls">
+        ${!isRoot && data.files.length ? `
+        <div class="filter-pills" role="group" aria-label="Filter by approval status">
+          <button class="filter-pill${statusFilter === 'all' ? ' active' : ''}" data-status-filter="all">All (${data.files.length})</button>
+          <button class="filter-pill${statusFilter === 'pending' ? ' active' : ''}" data-status-filter="pending">Pending (${pendingCount})</button>
+          <button class="filter-pill${statusFilter === 'approved' ? ' active' : ''}" data-status-filter="approved">Approved (${approvedCount})</button>
+        </div>` : '<div></div>'}
+        <label class="sort-wrap">
+          <span>Sort:</span>
+          <select class="sort-select" id="sortSelect" aria-label="Sort items">
+            <option value="name"${sortBy === 'name' ? ' selected' : ''}>Name</option>
+            <option value="date"${sortBy === 'date' ? ' selected' : ''}>Newest</option>
+            ${!isRoot ? `<option value="size"${sortBy === 'size' ? ' selected' : ''}>Largest</option>` : ''}
+          </select>
+        </label>
+      </div>`;
     content = `
+      ${controlsBar}
       ${folders.length ? `
         ${showLabels ? '<div class="section-label">Folders</div>' : ''}
         <div class="grid${isRoot ? '' : ' compact'}">
@@ -1586,7 +1678,7 @@ function render() {
             </div>`;
           }).join('')}
         </div>` : ''}
-      ${q && !folders.length && !files.length ? '<div class="spin">Nothing matches your search.</div>' : ''}
+      ${(q || statusFilter !== 'all') && !folders.length && !files.length ? '<div class="spin">No items match the current filter.</div>' : ''}
       ${!isRoot ? '<div class="hint">Tip: drag &amp; drop files or whole folders anywhere on this page to upload.</div>' : ''}`;
   }
 
@@ -1651,6 +1743,19 @@ function bindActions() {
 
   app.querySelectorAll('[data-stop]').forEach(a => a.addEventListener('click', e => e.stopPropagation()));
   app.querySelectorAll('[data-open]').forEach(r => r.onclick = () => openPreview(r.dataset.open));
+
+  app.querySelectorAll('[data-status-filter]').forEach(b => b.onclick = () => {
+    state.statusFilter = b.dataset.statusFilter;
+    render();
+  });
+  const sortSelect = $('#sortSelect', app);
+  if (sortSelect) {
+    sortSelect.onchange = () => {
+      state.sortBy = sortSelect.value;
+      localStorage.setItem('devlocker_sort', state.sortBy);
+      render();
+    };
+  }
 
   app.querySelectorAll('[data-approve]').forEach(b => b.onclick = (e) => {
     e.stopPropagation();
@@ -2036,6 +2141,224 @@ function setProgress(p) {
   if (p >= 1) setTimeout(() => { bar?.remove(); bar = null; }, 300);
 }
 
+const uploadTray = (() => {
+  let el = null;
+  let tasks = [];
+  let collapsed = false;
+  let hideTimer = null;
+  let hovered = false;
+  let seq = 0;
+
+  const CHECK_SVG = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+  const ERR_SVG = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+
+  function ensureEl() {
+    if (el) return el;
+    el = document.createElement('div');
+    el.className = 'upload-tray';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.innerHTML = `
+      <div class="upload-tray-head">
+        <div class="upload-tray-icon"><div class="ut-spinner"></div></div>
+        <div class="upload-tray-title-wrap">
+          <div class="upload-tray-title">Uploading…</div>
+          <div class="upload-tray-sub"></div>
+        </div>
+        <div class="upload-tray-actions">
+          <button class="upload-tray-btn upload-tray-chevron" type="button" title="Minimize / Expand" aria-label="Toggle upload list">
+            <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <button class="upload-tray-btn upload-tray-close" type="button" title="Close" aria-label="Close upload status">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="upload-tray-overall"><div class="upload-tray-overall-bar"></div></div>
+      <div class="upload-tray-list"></div>
+    `;
+    el.addEventListener('mouseenter', () => { hovered = true; clearHideTimer(); });
+    el.addEventListener('mouseleave', () => { hovered = false; scheduleHideIfFinished(); });
+    el.querySelector('.upload-tray-head').addEventListener('click', (e) => {
+      if (e.target.closest('.upload-tray-close')) return;
+      collapsed = !collapsed;
+      el.classList.toggle('collapsed', collapsed);
+    });
+    el.querySelector('.upload-tray-close').addEventListener('click', () => hide());
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function clearHideTimer() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+  }
+
+  function scheduleHideIfFinished() {
+    clearHideTimer();
+    const active = tasks.some(t => t.status === 'uploading' || t.status === 'queued');
+    const hasErr = tasks.some(t => t.status === 'error');
+    if (!active && !hasErr && tasks.length && !hovered) {
+      hideTimer = setTimeout(() => hide(), 5000);
+    }
+  }
+
+  function hide() {
+    clearHideTimer();
+    if (!el) return;
+    el.classList.remove('show');
+    if (!tasks.some(t => t.status === 'uploading' || t.status === 'queued')) {
+      setTimeout(() => {
+        if (el && !el.classList.contains('show')) {
+          tasks = [];
+          const list = el.querySelector('.upload-tray-list');
+          if (list) list.innerHTML = '';
+        }
+      }, 220);
+    }
+  }
+
+  function renderHeader() {
+    if (!el) return;
+    const total = tasks.length;
+    const done = tasks.filter(t => t.status === 'done').length;
+    const failed = tasks.filter(t => t.status === 'error').length;
+    const skippedCount = tasks.filter(t => t.status === 'skipped').length;
+    const active = tasks.some(t => t.status === 'uploading' || t.status === 'queued');
+
+    const totalBytes = tasks.reduce((s, t) => s + (t.size || 0), 0);
+    const loadedBytes = tasks.reduce((s, t) => {
+      if (t.status === 'done') return s + (t.size || 0);
+      if (t.status === 'uploading') return s + Math.min(t.loaded || 0, t.size || 0);
+      return s;
+    }, 0);
+    const pct = totalBytes > 0 ? Math.round((loadedBytes / totalBytes) * 100) : (done === total ? 100 : 0);
+
+    el.classList.toggle('uploading', active);
+    el.classList.toggle('done', !active && failed === 0);
+    el.classList.toggle('has-error', !active && failed > 0);
+
+    const iconEl = el.querySelector('.upload-tray-icon');
+    const titleEl = el.querySelector('.upload-tray-title');
+    const subEl = el.querySelector('.upload-tray-sub');
+    const barEl = el.querySelector('.upload-tray-overall-bar');
+
+    if (active) {
+      if (!iconEl.querySelector('.ut-spinner')) iconEl.innerHTML = '<div class="ut-spinner"></div>';
+      const current = tasks.find(t => t.status === 'uploading');
+      titleEl.textContent = total === 1
+        ? `Uploading ${tasks[0].name}…`
+        : `Uploading ${done + 1} of ${total} items…`;
+      subEl.textContent = totalBytes > 0
+        ? `${pct}% · ${fmtSize(loadedBytes)} of ${fmtSize(totalBytes)}`
+        : (current ? current.name : 'Preparing…');
+      barEl.style.width = `${Math.min(100, pct)}%`;
+    } else {
+      iconEl.innerHTML = failed > 0 ? ERR_SVG : CHECK_SVG;
+      if (failed > 0 && done > 0) {
+        titleEl.textContent = `${plural(done, 'item')} uploaded, ${failed} failed`;
+      } else if (failed > 0) {
+        titleEl.textContent = `${plural(failed, 'upload')} failed`;
+      } else if (done === 0 && skippedCount > 0) {
+        titleEl.textContent = 'Upload cancelled';
+      } else {
+        titleEl.textContent = perms.canEdit
+          ? `Uploaded & approved ${plural(done, 'item')}`
+          : `Uploaded ${plural(done, 'item')}`;
+      }
+      subEl.textContent = totalBytes > 0 ? `${fmtSize(loadedBytes)} total` : 'Complete';
+      barEl.style.width = '100%';
+    }
+  }
+
+  function renderRow(t) {
+    if (!el) return;
+    const row = el.querySelector(`.upload-item[data-id="${t.id}"]`);
+    if (!row) return;
+    row.className = `upload-item ${t.status}`;
+    const metaEl = row.querySelector('.upload-item-meta');
+    const barFill = row.querySelector('.upload-item-bar > span');
+    const statusEl = row.querySelector('.upload-item-status');
+    const pct = t.size > 0 ? Math.min(100, Math.round(((t.loaded || 0) / t.size) * 100)) : (t.status === 'done' ? 100 : 0);
+
+    if (t.status === 'queued') {
+      metaEl.textContent = `${fmtSize(t.size)} · Waiting…`;
+      barFill.style.width = '0%';
+      statusEl.textContent = '';
+    } else if (t.status === 'uploading') {
+      metaEl.textContent = t.size > 0 ? `${fmtSize(t.loaded || 0)} / ${fmtSize(t.size)}` : 'Uploading…';
+      barFill.style.width = `${pct}%`;
+      statusEl.textContent = `${pct}%`;
+    } else if (t.status === 'done') {
+      metaEl.textContent = `${fmtSize(t.size)} · Uploaded`;
+      barFill.style.width = '100%';
+      statusEl.innerHTML = CHECK_SVG;
+    } else if (t.status === 'error') {
+      metaEl.textContent = t.error || 'Upload failed';
+      statusEl.innerHTML = ERR_SVG;
+    } else if (t.status === 'skipped') {
+      metaEl.textContent = `${fmtSize(t.size)} · Skipped`;
+      statusEl.textContent = '—';
+    }
+  }
+
+  return {
+    startBatch(items) {
+      clearHideTimer();
+      const tray = ensureEl();
+      // If previous batch already finished, start fresh
+      if (!tasks.some(t => t.status === 'uploading' || t.status === 'queued')) {
+        tasks = [];
+        tray.querySelector('.upload-tray-list').innerHTML = '';
+      }
+      const listEl = tray.querySelector('.upload-tray-list');
+      const ids = items.map((item) => {
+        const id = ++seq;
+        const t = {
+          id,
+          name: item.file.name,
+          relPath: item.rel.join('/'),
+          size: item.file.size,
+          loaded: 0,
+          status: 'queued',
+          error: '',
+        };
+        tasks.push(t);
+        const row = document.createElement('div');
+        row.className = 'upload-item queued';
+        row.dataset.id = id;
+        row.innerHTML = `
+          <div class="upload-item-info">
+            <div class="upload-item-name" title="${esc(t.relPath)}">${esc(t.name)}</div>
+            <div class="upload-item-meta">${fmtSize(t.size)} · Waiting…</div>
+            <div class="upload-item-bar"><span></span></div>
+          </div>
+          <div class="upload-item-status"></div>
+        `;
+        listEl.appendChild(row);
+        return id;
+      });
+      renderHeader();
+      requestAnimationFrame(() => tray.classList.add('show'));
+      return ids;
+    },
+    updateTask(id, patch) {
+      const t = tasks.find(x => x.id === id);
+      if (!t) return;
+      Object.assign(t, patch);
+      renderRow(t);
+      renderHeader();
+      if (t.status === 'uploading' && el) {
+        const row = el.querySelector(`.upload-item[data-id="${id}"]`);
+        row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    },
+    finishBatch() {
+      renderHeader();
+      scheduleHideIfFinished();
+    },
+  };
+})();
+
 // items: [{ file: File, rel: ['sub', 'dir', 'name.ext'] }] relative to the current folder.
 async function uploadItems(items, skipped = 0) {
   const base = state.path;
@@ -2082,17 +2405,29 @@ async function uploadItems(items, skipped = 0) {
   const totalBytes = items.reduce((s, i) => s + i.file.size, 0) || 1;
   let doneBytes = 0, ok = 0, stop = false;
   const conflicts = [], failed = [];
+  const taskIds = uploadTray.startBatch(items);
 
-  const run = async (item, overwrite) => {
+  const run = async (item, overwrite, taskId) => {
+    uploadTray.updateTask(taskId, { status: 'uploading', loaded: 0, error: '' });
     try {
       await uploadOne([...base, ...item.rel], item.file, {
-        overwrite, onProgress: (loaded) => setProgress((doneBytes + loaded) / totalBytes),
+        overwrite,
+        onProgress: (loaded) => {
+          setProgress((doneBytes + loaded) / totalBytes);
+          uploadTray.updateTask(taskId, { loaded });
+        },
         uploaderName,
       });
       ok++;
+      uploadTray.updateTask(taskId, { status: 'done', loaded: item.file.size });
     } catch (e) {
-      if (e.status === 409 && !overwrite && e.message === 'File already exists') conflicts.push(item);
-      else failed.push(`${item.rel.join('/')}: ${e.message}`);
+      if (e.status === 409 && !overwrite && e.message === 'File already exists') {
+        conflicts.push({ item, taskId });
+        uploadTray.updateTask(taskId, { status: 'queued', loaded: 0 });
+      } else {
+        failed.push(`${item.rel.join('/')}: ${e.message}`);
+        uploadTray.updateTask(taskId, { status: 'error', error: e.message });
+      }
       if (e.status === 507 || e.status === 403) stop = true; // storage full / not allowed
     }
     doneBytes += item.file.size;
@@ -2100,9 +2435,11 @@ async function uploadItems(items, skipped = 0) {
   };
 
   for (const [i, item] of items.entries()) {
-    if (stop) break;
-    if (items.length > 1) toast(`Uploading ${i + 1} of ${items.length}…`, { sticky: true });
-    await run(item, false);
+    if (stop) {
+      uploadTray.updateTask(taskIds[i], { status: 'skipped' });
+      continue;
+    }
+    await run(item, false, taskIds[i]);
   }
   setProgress(1);
 
@@ -2110,20 +2447,24 @@ async function uploadItems(items, skipped = 0) {
     const one = conflicts.length === 1;
     const replace = await confirmDialog({
       title: one ? 'Replace file?' : 'Replace files?',
-      message: one ? `<b>${esc(conflicts[0].rel.join('/'))}</b> already exists. Replace it?`
+      message: one ? `<b>${esc(conflicts[0].item.rel.join('/'))}</b> already exists. Replace it?`
         : `${conflicts.length} files already exist. Replace them all?`,
       confirm: one ? 'Replace' : 'Replace all', cancel: one ? 'Cancel' : 'Skip them', danger: false,
     });
     if (replace) {
       doneBytes = 0;
-      for (const item of conflicts) await run(item, true);
+      for (const { item, taskId } of conflicts) await run(item, true, taskId);
       setProgress(1);
+    } else {
+      for (const { taskId } of conflicts) uploadTray.updateTask(taskId, { status: 'skipped' });
     }
   }
 
+  uploadTray.finishBatch();
+
   const summary = [ok && (perms.canEdit ? `Uploaded & approved ${plural(ok, 'file')}` : `Uploaded ${plural(ok, 'file')}`), skipped && `skipped ${skipped} (.git, node_modules, …)`].filter(Boolean);
   if (failed.length) toastError(`${failed.length} failed — ${failed[0]}`);
-  else toast(summary.join(', ') || 'Nothing uploaded');
+  else if (skipped) toast(summary.join(', '));
   changed();
 }
 

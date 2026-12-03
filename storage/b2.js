@@ -12,7 +12,7 @@ const {
 } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const { Readable } = require('node:stream');
-const { httpError, limitStream, streamToBuffer, KEEP, isReserved } = require('./util');
+const { httpError, limitStream, streamToBuffer, encodeRFC5987, KEEP, isReserved } = require('./util');
 
 module.exports = function b2Backend({
   endpoint,
@@ -269,7 +269,7 @@ module.exports = function b2Backend({
       const command = new GetObjectCommand({
         Bucket: bucket,
         Key: key,
-        ResponseContentDisposition: `${dispType}; filename*=UTF-8''${encodeURIComponent(dlName)}`,
+        ResponseContentDisposition: `${dispType}; filename*=UTF-8''${encodeRFC5987(dlName)}`,
       });
 
       return getSignedUrl(client, command, { expiresIn });

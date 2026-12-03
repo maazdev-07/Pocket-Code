@@ -41,6 +41,13 @@ class RateLimiter {
     let record = this.records.get(ip);
 
     if (!record || (now - record.firstAttempt > this.windowMs)) {
+      if (this.records.size > 5000) {
+        for (const [k, v] of this.records) {
+          if ((v.lockedUntil && v.lockedUntil <= now) || (!v.lockedUntil && now - v.firstAttempt > this.windowMs)) {
+            this.records.delete(k);
+          }
+        }
+      }
       record = { attempts: 1, firstAttempt: now, lockedUntil: 0 };
       this.records.set(ip, record);
       // Introduce an artificial delay to defeat automated rapid brute-force attacks
@@ -335,6 +342,9 @@ class ApprovalManager {
       return { ok: true, found: true, name: admin.name, isSuper: false, id: admin.id };
     }
 
+    if (ip) {
+      await this.rateLimiter.recordFailure(ip);
+    }
     return { ok: true, found: false };
   }
 
@@ -569,4 +579,4 @@ class ApprovalManager {
 }
 
 const approvalManager = new ApprovalManager();
-module.exports = { approvalManager, APPROVAL_WINDOW_MS, getLiveEnv };
+module.exports = { approvalManager, RateLimiter, APPROVAL_WINDOW_MS, getLiveEnv };
