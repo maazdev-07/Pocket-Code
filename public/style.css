@@ -4771,3 +4771,46 @@ mark.fill-mark {
   outline: none;
   border-color: var(--accent);
 }
+
+/* ---------- Password Show/Hide Eye Toggle ---------- */
+.pw-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  flex: 1;
+}
+.pw-wrap .input {
+  width: 100%;
+  padding-right: 38px;
+  box-sizing: border-box;
+}
+.pw-eye {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.pw-eye:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.pw-eye svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

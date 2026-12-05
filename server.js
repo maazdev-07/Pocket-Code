@@ -99,7 +99,7 @@ function keyMatches(given, expected) {
   const a = Buffer.from(String(given || '')), b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-const canView = (req) => !getAccessKey() || keyMatches(cookie(req, 'key'), getAccessKey());
+const canView = () => true;
 function setCookie(req, name, value, maxAge) {
   const secure = req.headers['x-forwarded-proto'] === 'https' || req.socket?.encrypted ? '; Secure' : '';
   const maxAgeStr = typeof maxAge === 'number' ? `; Max-Age=${maxAge}` : '';
@@ -272,6 +272,28 @@ async function handleSuperAdmin(req, res, url, parts) {
     });
   }
 
+  // Pending & approval actions are available to the authenticated Admin
+  if (action === 'pending' || action === 'approve' || action === 'approve-all') {
+    if (!canAdmin(req)) {
+      throw httpError(401, 'Admin authorization required');
+    }
+    if (action === 'pending' && m === 'GET') {
+      const pending = await approvalManager.listPending(storage);
+      return send(res, 200, { ok: true, pending });
+    }
+    if (action === 'approve' && m === 'POST') {
+      const { path: filePath } = await readJson(req);
+      if (!Array.isArray(filePath)) throw httpError(400, 'Invalid file path');
+      const session = getAdminSession(req);
+      const result = await approvalManager.approveDoc(storage, filePath, session?.id || 'Admin', session?.name || 'Admin', true, getClientIp(req));
+      return send(res, 200, result);
+    }
+    if (action === 'approve-all' && m === 'POST') {
+      const results = await approvalManager.approveAll(storage, 'Admin', true);
+      return send(res, 200, { ok: true, results });
+    }
+  }
+
   // All subsequent actions require Super Admin authentication
   if (!canSuperAdmin(req)) {
     throw httpError(401, 'Super Admin authorization required');
@@ -281,32 +303,7 @@ async function handleSuperAdmin(req, res, url, parts) {
     if (m === 'GET') {
       return send(res, 200, { ok: true, admins: approvalManager.listAdmins() });
     }
-    if (m === 'POST') {
-      const { id, name } = await readJson(req);
-      const newAdmin = await approvalManager.addAdmin(storage, { id, name });
-      return send(res, 201, { ok: true, admin: newAdmin });
-    }
-    if (m === 'DELETE') {
-      const adminId = parts[1];
-      if (!adminId) throw httpError(400, 'Admin ID is required');
-      const removed = await approvalManager.removeAdmin(storage, adminId);
-      return send(res, 200, { ok: true, removed });
-    }
-  }
-
-  if (action === 'pending') {
-    if (m === 'GET') {
-      const pending = await approvalManager.listPending(storage);
-      return send(res, 200, { ok: true, pending });
-    }
-  }
-
-  if (action === 'approve') {
-    if (m !== 'POST') throw httpError(405, 'Method not allowed');
-    const { path: filePath } = await readJson(req);
-    if (!Array.isArray(filePath)) throw httpError(400, 'Invalid file path');
-    const result = await approvalManager.approveDoc(storage, filePath, 'Super Admin', 'Super Admin', true);
-    return send(res, 200, result);
+    throw httpError(403, 'Single admin mode: multiple admins are disabled');
   }
 
   if (action === 'approve-all') {
@@ -748,8 +745,8 @@ async function handleApi(req, res, url) {
   if (kind === 'status') {
     const adminSession = getAdminSession(req);
     return send(res, 200, {
-      locked: !!getAccessKey(),
-      authorized: canView(req),
+      locked: false,
+      authorized: true,
       maxUploadMb: Math.round(MAX_UPLOAD / 1048576),
       isSuperAdmin: canSuperAdmin(req),
       adminsCount: approvalManager.admins.length,

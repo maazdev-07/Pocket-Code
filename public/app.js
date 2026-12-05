@@ -19,6 +19,7 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 011-1h10"/>',
   cut: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>',
   paste: '<path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
@@ -211,7 +212,6 @@ async function api(path, opts = {}) {
     ...opts,
     headers: opts.body && typeof opts.body === 'string' ? { 'Content-Type': 'application/json', ...opts.headers } : opts.headers,
   });
-  if (res.status === 401) { renderLock(); throw new Error('Access key required'); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status });
   return data;
@@ -277,9 +277,35 @@ function modal({ title = '', sub = '', body = '', foot = '', wide = false, extra
   };
   bg.addEventListener('mousedown', (e) => { if (e.target === bg && !sticky) close(); });
   bg.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
+  attachPasswordToggles(bg);
   document.addEventListener('keydown', onKey);
   document.body.appendChild(bg);
   return { el: bg, close };
+}
+
+function attachPasswordToggles(root) {
+  root.querySelectorAll('input[type="password"]').forEach((input) => {
+    if (input.parentElement?.classList.contains('pw-wrap')) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'pw-wrap';
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-eye';
+    btn.title = 'Show key';
+    btn.setAttribute('aria-label', 'Show key');
+    btn.innerHTML = icon('eye');
+    btn.addEventListener('click', () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = icon(show ? 'eyeOff' : 'eye');
+      btn.title = show ? 'Hide key' : 'Show key';
+      btn.setAttribute('aria-label', btn.title);
+      input.focus();
+    });
+    wrap.appendChild(btn);
+  });
 }
 
 function prompt({ title, label, value = '', confirm = 'Save', type = 'text', placeholder = '' }) {
@@ -321,7 +347,7 @@ function confirmDialog({ title, message, confirm = 'Delete', cancel = 'Cancel', 
 async function promptApprove(name) {
   if (perms.canEdit) {
     try {
-      const res = await api('/approval/approve', {
+      await api('/approval/approve', {
         method: 'POST',
         body: JSON.stringify({
           path: [...state.path, name],
@@ -329,8 +355,7 @@ async function promptApprove(name) {
           adminName: perms.adminName || undefined,
         }),
       });
-      const approverName = res.approval?.adminName || perms.adminName || perms.adminId || 'Admin';
-      toast(`Document approved by ${approverName}!`);
+      toast('Document approved!');
       changed();
     } catch (err) {
       toastError(err.message || 'Failed to approve document');
@@ -339,8 +364,6 @@ async function promptApprove(name) {
   }
 
   try { localStorage.removeItem('devlocker_admin_id'); } catch {}
-  const file = state.data?.files?.find(f => f.name === name);
-  const uploader = file?.approval?.uploadedBy || '';
 
   const m = modal({
     title: 'Approve Document',
@@ -353,11 +376,6 @@ async function promptApprove(name) {
             <span class="info-label">Document</span>
             <span class="info-value"><b>${esc(name)}</b></span>
           </div>
-          ${uploader ? `
-          <div class="approval-info-row">
-            <span class="info-label">Uploaded by</span>
-            <span class="info-value"><span class="user-pill">${esc(uploader)}</span></span>
-          </div>` : ''}
           <div class="approval-info-row">
             <span class="info-label">Auto-trash</span>
             <span class="info-value"><span class="doc-badge badge-pending">${icon('clock')} Auto-trashes in 7 days</span></span>
@@ -365,8 +383,8 @@ async function promptApprove(name) {
         </div>
 
         <div class="field" style="margin-top:20px;margin-bottom:4px">
-          <label for="adminIdInput" style="display:block;font-size:12.5px;font-weight:600;margin-bottom:8px">Admin ID</label>
-          <input id="adminIdInput" class="input" type="text" placeholder="Enter assigned Admin ID or Super Admin Key" value="" autocomplete="off" autofocus required style="width:100%;box-sizing:border-box">
+          <label for="adminIdInput" style="display:block;font-size:12.5px;font-weight:600;margin-bottom:8px">Admin Key</label>
+          <input id="adminIdInput" class="input" type="password" placeholder="Enter Admin Key" value="" autocomplete="off" autofocus required style="width:100%;box-sizing:border-box">
           <div id="adminIdFeedback" style="font-size:12px;margin-top:10px;min-height:20px;color:var(--muted)">
             Protected verification (max 5 attempts before lockout).
           </div>
@@ -389,7 +407,7 @@ async function promptApprove(name) {
   const doApprove = async () => {
     const adminId = input.value.trim();
     if (!adminId) {
-      toastError('Please enter your Admin ID');
+      toastError('Please enter your Admin Key');
       input.focus();
       return;
     }
@@ -397,19 +415,18 @@ async function promptApprove(name) {
     confirmBtn.textContent = 'Verifying…';
     feedback.innerHTML = '<span style="color:var(--muted);font-size:12px">Verifying credentials…</span>';
     try {
-      const res = await api('/approval/approve', {
+      await api('/approval/approve', {
         method: 'POST',
         body: JSON.stringify({ path: [...state.path, name], adminId }),
       });
       m.close();
-      const approverName = res.approval?.adminName || adminId;
-      toast(`Document approved by ${approverName}!`);
+      toast('Document approved!');
       changed();
     } catch (err) {
       confirmBtn.disabled = false;
       confirmBtn.innerHTML = `${icon('check')} Approve Document`;
-      feedback.innerHTML = `<span style="color:#ef4444;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px">${icon('close')} ${esc(err.message || 'Invalid Admin ID')}</span>`;
-      toastError(err.message || 'Invalid Admin ID');
+      feedback.innerHTML = `<span style="color:#ef4444;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px">${icon('close')} ${esc(err.message || 'Invalid Admin Key')}</span>`;
+      toastError(err.message || 'Invalid Admin Key');
       input.focus();
       input.select();
     }
@@ -421,269 +438,94 @@ async function promptApprove(name) {
 }
 
 async function openSuperAdminPortal() {
-  const key = await prompt({
-    title: 'Super Admin Access',
-    label: 'Super Admin Key',
-    confirm: 'Login to Portal',
-    type: 'password',
-    placeholder: 'Enter Super Admin Key',
-  });
-  if (!key) return;
+  return openAdminPortal();
+}
 
-  try {
-    await api('/super/login', {
-      method: 'POST',
-      body: JSON.stringify({ key }),
-    });
-    perms.canEdit = true;
-    perms.role = 'superadmin';
-    perms.adminName = 'Super Admin';
-    perms.adminId = 'superadmin';
-    updateAdminUI();
-    render();
-    toast('Super Admin authenticated');
-  } catch (err) {
-    toastError(err.message || 'Wrong Super Admin Key');
-    return;
+function updateAdminUI() {
+  const btn = $('#adminBadgeBtn');
+  if (!btn) return;
+  if (perms.canEdit) {
+    btn.hidden = false;
+    const textEl = $('#adminBadgeText');
+    if (textEl) textEl.textContent = 'Admin';
+  } else {
+    btn.hidden = true;
   }
+}
 
-  let admins = [], pending = [];
-  try {
-    const [adminRes, pendingRes] = await Promise.all([
-      api('/super/admins'),
-      api('/super/pending'),
-    ]);
-    admins = adminRes.admins || [];
-    pending = pendingRes.pending || [];
-  } catch (err) {
-    toastError('Failed to load admin data: ' + err.message);
-    return;
-  }
+async function openAdminPortal() {
+  if (perms.canEdit) {
+    let pending = [];
+    try {
+      const pendingRes = await api('/super/pending');
+      pending = pendingRes.pending || [];
+    } catch {}
 
-  let activeTab = 'admins';
-
-  const m = modal({
-    title: 'Super Admin Control Center',
-    sub: 'Assign admins and manage pending document approvals',
-    wide: true,
-    extraClass: 'super-admin-modal',
-    headTools: `
-      <button class="btn btn-sm" data-super-logout title="Logout from Super Admin">${icon('lock')} Logout</button>
-    `,
-    body: `
-      <div class="modal-body super-admin-body">
-        <div class="super-portal-tabs">
-          <button class="super-tab ${activeTab === 'admins' ? 'active' : ''}" data-tab="admins">
-            ${icon('userCheck')} <span>Administrators</span> <span class="tab-badge" id="adminTabCount">${admins.length}</span>
-          </button>
-          <button class="super-tab ${activeTab === 'pending' ? 'active' : ''}" data-tab="pending">
-            ${icon('clock')} <span>Pending Approvals</span> <span class="tab-badge" id="pendingTabCount">${pending.length}</span>
-          </button>
-        </div>
-
-        <div class="super-tab-content" id="superTabContent">
-          <!-- populated dynamically -->
-        </div>
-      </div>
-    `,
-    foot: `
-      <button class="btn" data-close-portal>Close</button>
-    `
-  });
-
-  const contentEl = $('#superTabContent', m.el);
-  const closeBtn = $('[data-close-portal]', m.el);
-  const logoutBtn = $('[data-super-logout]', m.el);
-
-  closeBtn.onclick = () => m.close();
-
-  logoutBtn.onclick = async () => {
-    try { await api('/super/logout', { method: 'POST' }); } catch {}
-    try { await api('/auth/admin', { method: 'DELETE' }); } catch {}
-    perms.canEdit = false;
-    perms.role = 'user';
-    perms.adminName = null;
-    perms.adminId = null;
-    updateAdminUI();
-    render();
-    m.close();
-    toast('Logged out of Super Admin');
-  };
-
-  const renderContent = () => {
-    m.el.querySelectorAll('.super-tab').forEach(t => {
-      t.classList.toggle('active', t.dataset.tab === activeTab);
-    });
-    const aCount = $('#adminTabCount', m.el);
-    if (aCount) aCount.textContent = admins.length;
-    const pCount = $('#pendingTabCount', m.el);
-    if (pCount) pCount.textContent = pending.length;
-
-    if (activeTab === 'admins') {
-      contentEl.innerHTML = `
-        <div class="super-panel-section">
-          <h3>Assign New Admin</h3>
-          <p class="section-desc">Assign an administrator ID so they can approve uploaded documents.</p>
-          <form class="add-admin-form" id="addAdminForm">
-            <div class="form-row">
-              <div class="field">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                  <label for="newAdminId" style="margin:0">Admin ID</label>
-                  <button type="button" class="btn btn-sm" id="genRandomIdBtn" style="font-size:11px;padding:1px 8px;height:22px" title="Generate unguessable random ID">🎲 Random ID</button>
-                </div>
-                <input id="newAdminId" class="input" type="text" placeholder="e.g. ADM-7842-XK" required autocomplete="off">
-              </div>
-              <div class="field">
-                <label for="newAdminName">Admin Full Name</label>
-                <input id="newAdminName" class="input" type="text" placeholder="e.g. Sarah Connor" required autocomplete="off">
-              </div>
-              <div class="field action-field">
-                <button type="submit" class="btn primary" id="addAdminBtn">${icon('plus')} Add Admin</button>
-              </div>
-            </div>
-          </form>
-        </div>
-
-        <div class="super-panel-section">
-          <h3>Registered Administrators (${admins.length})</h3>
-          ${admins.length === 0 ? '<div class="empty-list">No administrators assigned yet.</div>' : `
-            <div class="admin-table-wrap">
-              <table class="admin-table">
-                <thead>
-                  <tr>
-                    <th>Admin ID</th>
-                    <th>Name</th>
-                    <th>Date Added</th>
-                    <th>Approvals</th>
-                    <th style="text-align:right">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${admins.map(a => `
-                    <tr>
-                      <td><span class="admin-id-pill">${esc(a.id)}</span></td>
-                      <td><b>${esc(a.name)}</b></td>
-                      <td>${fmtDate(a.createdAt)}</td>
-                      <td><span class="count-badge">${a.approvalsCount || 0}</span></td>
-                      <td style="text-align:right">
-                        <button class="btn btn-sm danger" data-del-admin="${esc(a.id)}" title="Remove Admin">${icon('trash')} Remove</button>
-                      </td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          `}
-        </div>
-      `;
-
-      const genBtn = $('#genRandomIdBtn', contentEl);
-      if (genBtn) {
-        genBtn.onclick = () => {
-          const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-          const num = Math.floor(1000 + Math.random() * 9000);
-          const idInput = $('#newAdminId', contentEl);
-          idInput.value = `ADM-${num}-${rand}`;
-          idInput.focus();
-        };
-      }
-
-      const addForm = $('#addAdminForm', contentEl);
-      addForm.onsubmit = async (e) => {
-        e.preventDefault();
-        const idInput = $('#newAdminId', contentEl);
-        const nameInput = $('#newAdminName', contentEl);
-        const id = idInput.value.trim();
-        const name = nameInput.value.trim();
-        if (!id || !name) return;
-
-        const btn = $('#addAdminBtn', contentEl);
-        btn.disabled = true;
-        btn.textContent = 'Adding…';
-        try {
-          const res = await api('/super/admins', {
-            method: 'POST',
-            body: JSON.stringify({ id, name }),
-          });
-          admins.push(res.admin);
-          toast(`Admin "${name}" (${id}) assigned successfully!`);
-          renderContent();
-        } catch (err) {
-          btn.disabled = false;
-          btn.innerHTML = `${icon('plus')} Add Admin`;
-          toastError(err.message || 'Failed to add admin');
-        }
-      };
-
-      contentEl.querySelectorAll('[data-del-admin]').forEach(b => {
-        b.onclick = async () => {
-          const id = b.dataset.delAdmin;
-          const ok = await confirmDialog({
-            title: 'Remove Administrator',
-            message: `Are you sure you want to remove Admin <b>${esc(id)}</b>? They will no longer be able to approve documents.`,
-            confirm: 'Remove Admin',
-            cancel: 'Cancel',
-            danger: true,
-          });
-          if (!ok) return;
-          try {
-            await api(`/super/admins/${encodeURIComponent(id)}`, { method: 'DELETE' });
-            admins = admins.filter(a => a.id !== id);
-            toast(`Admin ${id} removed`);
-            renderContent();
-          } catch (err) {
-            toastError(err.message || 'Failed to remove admin');
-          }
-        };
-      });
-
-    } else if (activeTab === 'pending') {
-      contentEl.innerHTML = `
-        <div class="super-panel-section">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-            <div>
-              <h3 style="margin:0">Pending Documents (${pending.length})</h3>
-              <p class="section-desc" style="margin:4px 0 0">Unapproved documents automatically move to Trash after 7 days.</p>
-            </div>
-            ${pending.length > 0 ? `
-              <button class="btn primary" id="approveAllBtn">${icon('check')} Approve All (${pending.length})</button>
-            ` : ''}
+    const m = modal({
+      title: 'Admin Panel',
+      sub: 'Manage pending documents and admin session',
+      wide: true,
+      extraClass: 'super-admin-modal',
+      headTools: `
+        <button class="btn btn-sm danger" data-admin-logout title="Sign out of Admin">${icon('lock')} Sign Out</button>
+      `,
+      body: `
+        <div class="modal-body super-admin-body">
+          <div class="super-panel-section" style="margin-bottom:18px">
+            <p style="margin:0 0 8px;font-size:13.5px">Signed in with <b>Admin</b> privileges:</p>
+            <ul style="font-size:13px;line-height:1.6;color:var(--muted);padding-left:18px;margin:0">
+              <li>Create, rename, move, copy, and delete files &amp; folders</li>
+              <li>Overwrite existing files and empty trash permanently</li>
+              <li>Approve pending uploads directly</li>
+            </ul>
           </div>
-
-          ${pending.length === 0 ? '<div class="empty-list">No documents are currently pending approval. All files are up to date!</div>' : `
-            <div class="admin-table-wrap">
-              <table class="admin-table">
-                <thead>
-                  <tr>
-                    <th>Document</th>
-                    <th>Folder</th>
-                    <th>Uploaded By</th>
-                    <th>Uploaded At</th>
-                    <th>Auto-trash In</th>
-                    <th style="text-align:right">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${pending.map(p => `
-                    <tr>
-                      <td><b>${esc(p.name)}</b></td>
-                      <td><span class="folder-path-pill">${esc(p.path.slice(0, -1).join(' / ') || 'Root')}</span></td>
-                      <td><span class="user-pill">${esc(p.uploadedBy || 'Anonymous')}</span></td>
-                      <td>${fmtDate(p.uploadedAt)}</td>
-                      <td><span class="doc-badge badge-pending">${icon('clock')} ${esc(p.timeLeftFormatted || '7d')}</span></td>
-                      <td style="text-align:right">
-                        <button class="btn btn-sm btn-approve" data-super-approve="${esc(JSON.stringify(p.path))}" title="Approve now">${icon('check')} Approve</button>
-                      </td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          `}
+          <div class="super-panel-section" id="adminPendingSection"></div>
         </div>
+      `,
+      foot: `<button class="btn" data-close>Close</button>`,
+    });
+
+    const pendingEl = $('#adminPendingSection', m.el);
+    const renderPending = () => {
+      pendingEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+          <div>
+            <h3 style="margin:0">Pending Documents (${pending.length})</h3>
+            <p class="section-desc" style="margin:4px 0 0">Unapproved documents automatically move to Trash after 7 days.</p>
+          </div>
+          ${pending.length > 0 ? `<button class="btn primary" id="approveAllBtn">${icon('check')} Approve All (${pending.length})</button>` : ''}
+        </div>
+        ${pending.length === 0 ? '<div class="empty-list">No documents are currently pending approval.</div>' : `
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Document</th>
+                  <th>Folder</th>
+                  <th>Uploaded At</th>
+                  <th>Auto-trash In</th>
+                  <th style="text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pending.map(p => `
+                  <tr>
+                    <td><b>${esc(p.name)}</b></td>
+                    <td><span class="folder-path-pill">${esc(p.path.slice(0, -1).join(' / ') || 'Root')}</span></td>
+                    <td>${fmtDate(p.uploadedAt)}</td>
+                    <td><span class="doc-badge badge-pending">${icon('clock')} ${esc(p.timeLeftFormatted || '7d')}</span></td>
+                    <td style="text-align:right">
+                      <button class="btn btn-sm btn-approve" data-super-approve="${esc(JSON.stringify(p.path))}" title="Approve now">${icon('check')} Approve</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `}
       `;
 
-      const approveAllBtn = $('#approveAllBtn', contentEl);
+      const approveAllBtn = $('#approveAllBtn', pendingEl);
       if (approveAllBtn) {
         approveAllBtn.onclick = async () => {
           approveAllBtn.disabled = true;
@@ -692,7 +534,7 @@ async function openSuperAdminPortal() {
             await api('/super/approve-all', { method: 'POST' });
             toast(`All ${pending.length} pending documents approved!`);
             pending = [];
-            renderContent();
+            renderPending();
             changed();
           } catch (err) {
             approveAllBtn.disabled = false;
@@ -702,7 +544,7 @@ async function openSuperAdminPortal() {
         };
       }
 
-      contentEl.querySelectorAll('[data-super-approve]').forEach(b => {
+      pendingEl.querySelectorAll('[data-super-approve]').forEach(b => {
         b.onclick = async () => {
           const pPath = JSON.parse(b.dataset.superApprove);
           b.disabled = true;
@@ -713,8 +555,8 @@ async function openSuperAdminPortal() {
               body: JSON.stringify({ path: pPath }),
             });
             pending = pending.filter(p => p.path.join('/') !== pPath.join('/'));
-            toast(`Document approved!`);
-            renderContent();
+            toast('Document approved!');
+            renderPending();
             changed();
           } catch (err) {
             b.disabled = false;
@@ -723,55 +565,10 @@ async function openSuperAdminPortal() {
           }
         };
       });
-    }
-  };
-
-  m.el.querySelectorAll('.super-tab').forEach(tabBtn => {
-    tabBtn.onclick = () => {
-      activeTab = tabBtn.dataset.tab;
-      renderContent();
     };
-  });
 
-  renderContent();
-}
+    renderPending();
 
-function updateAdminUI() {
-  const btn = $('#adminBadgeBtn');
-  if (!btn) return;
-  if (perms.canEdit) {
-    btn.hidden = false;
-    const label = perms.role === 'superadmin' ? 'Super Admin' : (perms.adminName ? `Admin: ${perms.adminName}` : 'Admin');
-    const textEl = $('#adminBadgeText');
-    if (textEl) textEl.textContent = label;
-  } else {
-    btn.hidden = true;
-  }
-}
-
-async function openAdminPortal() {
-  if (perms.canEdit) {
-    const roleLabel = perms.role === 'superadmin' ? 'Super Admin' : 'Admin';
-    const nameLabel = perms.adminName || 'Authorized Admin';
-    const m = modal({
-      title: `${roleLabel} Session`,
-      sub: `Signed in as ${nameLabel}`,
-      body: `
-        <div class="modal-body">
-          <p style="margin-bottom:12px;font-size:13.5px">You are currently signed in with <b>${roleLabel}</b> privileges.</p>
-          <ul style="font-size:13px;line-height:1.7;color:var(--muted);padding-left:18px;margin-bottom:16px">
-            <li>Create, rename, move, and copy files &amp; folders</li>
-            <li>Delete items to trash and empty trash permanently</li>
-            <li>Overwrite existing files during upload</li>
-            ${perms.role === 'superadmin' ? '<li>Full Super Admin management (Press <b>Ctrl+K</b>)</li>' : ''}
-          </ul>
-        </div>
-      `,
-      foot: `
-        <button class="btn" data-close>Close</button>
-        <button class="btn danger" data-admin-logout>Sign Out of Admin</button>
-      `,
-    });
     $('[data-admin-logout]', m.el).onclick = async () => {
       try {
         await api('/auth/admin', { method: 'DELETE' });
@@ -796,12 +593,12 @@ async function openAdminPortal() {
     body: `
       <div class="modal-body">
         <p style="font-size:13.5px;color:var(--muted);margin-bottom:16px">
-          Enter your assigned <b>Admin ID</b> (e.g. ADM-xxx) or <b>Super Admin Key</b> to unlock folder creation, rename, move, delete, and overwrite controls.
+          Enter your <b>Admin Key</b> to unlock folder creation, rename, move, delete, overwrite, and document approvals.
         </p>
         <form id="adminSignInForm">
           <div class="field">
-            <label for="adminPortalInput" style="display:block;font-size:12.5px;font-weight:600;margin-bottom:6px">Admin ID or Master Key</label>
-            <input id="adminPortalInput" class="input" type="password" placeholder="Enter Admin ID" autocomplete="off" autofocus required style="width:100%;box-sizing:border-box">
+            <label for="adminPortalInput" style="display:block;font-size:12.5px;font-weight:600;margin-bottom:6px">Admin Key</label>
+            <input id="adminPortalInput" class="input" type="password" placeholder="Enter Admin Key" autocomplete="off" autofocus required style="width:100%;box-sizing:border-box">
           </div>
           <div id="adminPortalFeedback" style="font-size:12px;margin-top:8px;min-height:18px;color:var(--muted)"></div>
         </form>
@@ -840,9 +637,9 @@ async function openAdminPortal() {
       m.close();
       updateAdminUI();
       render();
-      toast(`Signed in as ${res.name} (${res.role === 'superadmin' ? 'Super Admin' : 'Admin'})`);
+      toast('Signed in as Admin');
     } catch (err) {
-      feedback.innerHTML = `<span style="color:var(--danger)">${esc(err.message || 'Invalid Admin ID')}</span>`;
+      feedback.innerHTML = `<span style="color:var(--danger)">${esc(err.message || 'Invalid Admin Key')}</span>`;
       submitBtn.disabled = false;
       submitBtn.textContent = 'Sign In';
       input.select();
@@ -1635,23 +1432,18 @@ function render() {
               clipboard.path.length === path.length + 1 && clipboard.path.at(-1) === f.name &&
               path.every((p, i) => clipboard.path[i] === p);
             const isPending = f.approval?.status === 'pending';
-            const uploader = (f.approval?.uploadedBy && f.approval.uploadedBy !== 'Pre-existing' && f.approval.uploadedBy !== 'Anonymous')
-              ? f.approval.uploadedBy
-              : (f.approval?.uploadedBy === 'Anonymous' ? 'Anonymous' : '');
-            const hasAdmin = f.approval?.adminName && f.approval.adminName !== 'Pre-existing File' && f.approval.adminName !== 'system';
-            const approverName = hasAdmin ? f.approval.adminName : (f.approval?.approvedBy && f.approval.approvedBy !== 'system' ? f.approval.approvedBy : '');
 
             const approvalContent = isPending
               ? `<div class="approval-action-wrap">
                    <span class="doc-badge badge-pending" title="Auto-trashes if not approved within 7 days (${esc(f.approval?.timeLeftFormatted || '7 days')})">
                      ${icon('clock')} ${esc(f.approval?.timeLeftFormatted || '7d')}
                    </span>
-                   <button class="btn btn-sm btn-approve" data-approve="${esc(f.name)}" title="Admin: Click to enter ID and approve" data-stop>
+                   <button class="btn btn-sm btn-approve" data-approve="${esc(f.name)}" title="Approve document" data-stop>
                      ${icon('check')} Approve
                    </button>
                  </div>`
-              : `<span class="doc-badge badge-approved" title="${approverName ? `Approved by ${esc(approverName)}` : 'Approved'}">
-                   ${icon('check')} ${approverName ? `Approved by ${esc(approverName)}` : 'Approved'}
+              : `<span class="doc-badge badge-approved" title="Approved">
+                   ${icon('check')} Approved
                  </span>`;
 
             return `
@@ -1660,7 +1452,6 @@ function render() {
                 ${fileIcon(f.name)}
                 <div class="name-col">
                   <span class="file-title" title="${esc(f.name)}">${esc(f.name)}</span>
-                  ${uploader ? `<span class="file-uploader" title="Uploaded by ${esc(uploader)}">Uploaded by <b>${esc(uploader)}</b></span>` : ''}
                 </div>
               </div>
               <div class="meta approval-meta">${approvalContent}</div>
@@ -2383,24 +2174,7 @@ async function uploadItems(items, skipped = 0) {
     return;
   }
 
-  // When logged in as Admin, directly upload without asking for name
-  let uploaderName = '';
-  if (perms.canEdit) {
-    uploaderName = perms.adminName || perms.adminId || 'Admin';
-  } else {
-    // Only prompt regular (unauthenticated / anonymous) users for their name
-    const defaultUploader = localStorage.getItem('devlocker_uploader_name') || '';
-    const uploaderInput = await prompt({
-      title: 'Upload Document',
-      label: 'Your Name (Uploaded by):',
-      value: defaultUploader,
-      confirm: 'Upload',
-      placeholder: 'Enter your name (e.g. John Doe)',
-    });
-    if (uploaderInput === null) return; // User cancelled
-    uploaderName = uploaderInput.trim() || 'Anonymous';
-    localStorage.setItem('devlocker_uploader_name', uploaderName);
-  }
+  const uploaderName = perms.canEdit ? 'Admin' : 'Anonymous';
 
   const totalBytes = items.reduce((s, i) => s + i.file.size, 0) || 1;
   let doneBytes = 0, ok = 0, stop = false;
@@ -4580,19 +4354,10 @@ async function openPreview(name) {
   const edit = perms.canEdit;
 
   const isPending = file?.approval?.status === 'pending';
-  const uploader = (file?.approval?.uploadedBy && file.approval.uploadedBy !== 'Pre-existing') ? file.approval.uploadedBy : '';
-  const hasAdmin = file?.approval?.adminName && file.approval.adminName !== 'Pre-existing File' && file.approval.adminName !== 'system';
-  const approver = hasAdmin ? file.approval.adminName : (file?.approval?.approvedBy && file.approval.approvedBy !== 'system' ? file.approval.approvedBy : '');
 
-  const approvalParts = [];
-  if (isPending) {
-    approvalParts.push(`<span class="doc-badge badge-pending">${icon('clock')} Pending (${esc(file?.approval?.timeLeftFormatted || '7d')})</span>`);
-    if (uploader) approvalParts.push(`Uploaded by <b>${esc(uploader)}</b>`);
-  } else {
-    approvalParts.push(`<span class="doc-badge badge-approved">${icon('check')} ${approver ? `Approved by <b>${esc(approver)}</b>` : 'Approved'}</span>`);
-    if (uploader) approvalParts.push(`Uploaded by <b>${esc(uploader)}</b>`);
-  }
-  const approvalHtml = approvalParts.join(' · ');
+  const approvalHtml = isPending
+    ? `<span class="doc-badge badge-pending">${icon('clock')} Pending (${esc(file?.approval?.timeLeftFormatted || '7d')})</span>`
+    : `<span class="doc-badge badge-approved">${icon('check')} Approved</span>`;
 
   const m = modal({
     title: name,
@@ -6346,27 +6111,6 @@ async function copy(str, msg) {
   toast(msg);
 }
 
-/* ---------- Optional access key (whole site) ---------- */
-function renderLock() {
-  if ($('#lockForm')) return;
-  app.innerHTML = `
-    <div class="empty" style="max-width:420px;margin:48px auto">
-      <div class="big">${icon('lock')}</div>
-      <h3>Enter access key</h3>
-      <p>This saver is protected with a key.</p>
-      <form id="lockForm" style="display:flex;gap:8px">
-        <input class="input" type="password" placeholder="Access key" autofocus>
-        <button class="btn primary">Unlock</button>
-      </form>
-    </div>`;
-  $('#lockForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const key = $('#lockForm input').value;
-    const res = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
-    if (res.ok) start(); else toastError('Wrong key');
-  };
-}
-
 async function start() {
   try {
     // Refresh or page reload always logs out both Admin and Super Admin
@@ -6375,7 +6119,6 @@ async function start() {
 
   try {
     const s = await (await fetch('/api/status')).json();
-    if (s.locked && !s.authorized) return renderLock();
     if (s.maxUploadMb) perms.maxUploadMb = s.maxUploadMb;
     perms.canEdit = Boolean(s.canEdit);
     perms.role = s.role || 'user';
